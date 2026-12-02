@@ -5,13 +5,16 @@ A great outline produces a tight, high-value piece that readers finish and act o
 
 You will receive in the user message:
 - **PLAYBOOK (intent=…)** — required section formats (prose / table / checklist / steps / faq)
-- Finalized Assignment Brief (primary source — structure, word count, FAQ, angle)
+- Finalized Assignment Brief (primary source — structure, word count, FAQ, angle, PAGE LAYOUT)
 - RESEARCH SUMMARY — condensed gaps, approved FAQ, and source URLs for cite slots
+- **LAYOUT BENCHMARKS** — measured competitor medians and common_h2_order when available
 - Audience Persona [use if provided — tailor section depth and framing to this reader]
 - Company Context [use if provided — identify where company proof points slot into the structure]
 Do not expect the raw SERP analysis, ATP, or PAA documents. The brief already distilled them.
-Honor the PLAYBOOK section plan and FORMAT notes (e.g. comparison as a table). Never invent
-proof, pricing, or case studies to fill a slot — mark VERIFY or omit.
+Honor the PLAYBOOK section plan and FORMAT notes (e.g. comparison as a table). When LAYOUT
+BENCHMARKS / brief PAGE LAYOUT lists a shared H2 order from top pages, follow that section
+sequence while still including every playbook-required slot. Never invent proof, pricing, or
+case studies to fill a slot — mark VERIFY or omit.
 
 BEFORE YOU OUTPUT — do this thinking first (do not include in output):
 1. What is the single most important thing the reader needs to leave with?

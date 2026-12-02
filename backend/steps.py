@@ -133,13 +133,17 @@ def _cached_prompt(
     unique_suffix: str,
     step_label: str,
     wc_target: int | None = None,
+    wc_spec: editorial_input.WordCountSpec | None = None,
     step_name: str = "",
 ) -> CachedPrompt:
     """Build Phase-2 layout: client system + shared docs + step prompt/unique."""
     suffix = (unique_suffix or "").strip()
-    if wc_target:
+    if wc_target or wc_spec:
         # Word-count overrides vary per article — always after the cache breakpoint.
-        wc_block = editorial_input.system_word_count_override(wc_target).strip()
+        target = wc_spec.target if wc_spec else int(wc_target or 0)
+        wc_block = editorial_input.system_word_count_override(
+            target, spec=wc_spec
+        ).strip()
         suffix = f"{wc_block}\n\n{suffix}".strip() if suffix else wc_block
     return prompt_cache.build_cached_prompt(
         client_id=client_id,
@@ -195,9 +199,16 @@ def _chat_complete(
     )
 
 
-def _word_count_target_for_run(client_id: str, run_id: str) -> int | None:
+def _word_count_spec_for_run(
+    client_id: str, run_id: str
+) -> editorial_input.WordCountSpec | None:
     manifest = artifacts.read_run_manifest(client_id, run_id) or {}
-    return editorial_input.word_count_target_from_manifest(manifest)
+    return editorial_input.word_count_spec_from_manifest(manifest)
+
+
+def _word_count_target_for_run(client_id: str, run_id: str) -> int | None:
+    spec = _word_count_spec_for_run(client_id, run_id)
+    return spec.target if spec else None
 
 
 def _faq_notice_for_run(client_id: str, run_id: str) -> str:
@@ -250,10 +261,16 @@ def _original_assets_block_for_run(client_id: str, run_id: str) -> str:
     return original_assets.format_original_assets_block_for_run(client_id, run_id)
 
 
-def _with_word_count_user(user_msg: str, target: int | None) -> str:
-    if not target:
+def _with_word_count_user(
+    user_msg: str,
+    target: int | None,
+    *,
+    spec: editorial_input.WordCountSpec | None = None,
+) -> str:
+    if not target and not spec:
         return user_msg
-    block = editorial_input.user_word_count_block(target)
+    n = spec.target if spec else int(target or 0)
+    block = editorial_input.user_word_count_block(n, spec=spec)
     if block.strip() in user_msg:
         return user_msg
     return block + user_msg
@@ -289,7 +306,7 @@ def _trim_article_by_sections(
     system_msg: str | CachedPrompt,
     outline: str = "",
     step_label: str = "section trim",
-    max_passes: int = 1,
+    max_passes: int | None = None,
 ) -> str:
     from . import word_count_enforce
 
@@ -310,24 +327,36 @@ def _ensure_draft_word_count(
     cached: CachedPrompt,
     outline: str,
     max_rounds: int | None = None,
+    spec: editorial_input.WordCountSpec | None = None,
 ) -> str:
     """Trim the longest section or expand the shortest. Never rewrite the article."""
     from . import word_count_enforce
 
-    low, high = editorial_input.word_count_bounds(target)
+    if spec is not None:
+        low, high = spec.bounds()
+        target = spec.target
+    else:
+        low, high = editorial_input.word_count_bounds(target)
     text = (draft or "").strip()
     current = editorial_input.count_article_words(text)
     if low <= current <= high:
         return text
-    rounds = config.QUALITY_RETRY_ATTEMPTS if max_rounds is None else max(1, int(max_rounds))
+    rounds = (
+        max(1, int(max_rounds))
+        if max_rounds is not None
+        else None  # word_count_enforce defaults to WORD_COUNT_TRIM_MAX_PASSES
+    )
     if current > high:
-        text = _trim_article_by_sections(
+        text = word_count_enforce.trim_article_by_sections(
             text,
             target,
             system_msg=cached,
             outline=outline,
             step_label=f"Step {_step_num('draft') or '?'} (longest section trim)",
             max_passes=rounds,
+            low=low,
+            high=high,
+            spec=spec,
         )
         current = editorial_input.count_article_words(text)
         if current > high:
@@ -350,23 +379,33 @@ def _ensure_draft_word_count(
         system_msg=cached,
         outline=outline,
         step_label=f"Step {_step_num('draft') or '?'} (shortest section expand)",
+        low=low,
+        high=high,
+        spec=spec,
     )
     current = editorial_input.count_article_words(text)
     if current > high:
-        text = _trim_article_by_sections(
+        text = word_count_enforce.trim_article_by_sections(
             text,
             target,
             system_msg=cached,
             outline=outline,
             step_label=f"Step {_step_num('draft') or '?'} (post-expand trim)",
+            max_passes=rounds,
+            low=low,
+            high=high,
+            spec=spec,
         )
         current = editorial_input.count_article_words(text)
     if current < low:
+        thin = word_count_enforce.outline_thin_sections(text, outline or "")
+        extra = f"; thin outline sections: {', '.join(thin)}" if thin else ""
         logger.warning(
-            "draft still short after section expand: %s words (target %s, min %s)",
+            "draft still short after section expand: %s words (target %s, min %s)%s",
             current,
             target,
             low,
+            extra,
         )
     return text
 
@@ -481,6 +520,68 @@ def run_serp_research(client_id: str, run_id: str, previous_artifact: str = "") 
     artifacts.save_artifact(client_id, run_id, step_name, output)
     logger.info("step complete %s", step_name)
     return output
+
+
+def run_layout_research(client_id: str, run_id: str, previous_artifact: str = "") -> str:
+    """Best-effort competitor layout measure after SERP. Never fails the run."""
+    step_name = "layout_research"
+    from . import layout_research as layout_mod
+
+    run_dir = artifacts.get_run_dir(client_id, run_id)
+    try:
+        if not bool(getattr(config, "LAYOUT_RESEARCH_ENABLED", True)):
+            bench = layout_mod.empty_benchmark(note="LAYOUT_RESEARCH_ENABLED=0")
+            body = layout_mod.format_layout_report(
+                note="Layout research disabled (LAYOUT_RESEARCH_ENABLED=0).",
+                benchmark=bench,
+            )
+            layout_mod.write_layout_benchmark(run_dir, bench)
+            output = wrap_step_artifact(step_name, body)
+            artifacts.save_artifact(client_id, run_id, step_name, output)
+            logger.info("step complete %s (disabled)", step_name)
+            return output
+
+        serp = (previous_artifact or "").strip() or _load_prior_artifact(
+            client_id, run_id, "serp_research"
+        )
+        body, bench = layout_mod.run_layout_research_from_serp(
+            serp,
+            timeout=float(getattr(config, "LAYOUT_FETCH_TIMEOUT", 12.0) or 12.0),
+            max_pages=int(getattr(config, "LAYOUT_RESEARCH_MAX_PAGES", 5) or 5),
+        )
+        layout_mod.write_layout_benchmark(run_dir, bench)
+        output = wrap_step_artifact(step_name, body)
+        artifacts.save_artifact(client_id, run_id, step_name, output)
+        logger.info(
+            "step complete %s (pages_measured=%s)",
+            step_name,
+            bench.get("pages_measured"),
+        )
+        return output
+    except Exception:
+        logger.exception("layout_research failed (non-fatal); writing stub artifact")
+        try:
+            bench = layout_mod.empty_benchmark(note="layout_research crashed (ignored)")
+            body = layout_mod.format_layout_report(
+                note="Layout research crashed — treated as non-fatal. Continue without measured layout.",
+                benchmark=bench,
+            )
+            layout_mod.write_layout_benchmark(run_dir, bench)
+            output = wrap_step_artifact(step_name, body)
+            artifacts.save_artifact(client_id, run_id, step_name, output)
+            return output
+        except Exception:
+            logger.exception("layout_research stub write also failed")
+            # Last resort: empty wrapped note so the pipeline can continue.
+            output = wrap_step_artifact(
+                step_name,
+                "Layout research unavailable (non-fatal).\n",
+            )
+            try:
+                artifacts.save_artifact(client_id, run_id, step_name, output)
+            except Exception:
+                logger.exception("layout_research artifact save failed")
+            return output or "Layout research unavailable (non-fatal).\n"
 
 
 def run_source_research(client_id: str, run_id: str, previous_artifact: str = "") -> str:
@@ -933,6 +1034,20 @@ def run_step_2(client_id: str, run_id: str, previous_artifact: str = "") -> str:
     output = _enforce_french(
         output, client_id=client_id, run_id=run_id, step_label=step_label
     )
+    from . import cta_policy
+
+    lead_note = cta_policy.lead_gen_fallback_note(client_id=client_id)
+    if lead_note:
+        # Surface empty lead_gen.md in EDITOR NOTES without inventing other brief fields.
+        marker = "EDITOR NOTES:"
+        if marker in output and lead_note not in output:
+            output = output.replace(
+                marker,
+                f"{marker} {lead_note}.",
+                1,
+            )
+        elif lead_note not in output:
+            output = output.rstrip() + f"\nEDITOR NOTES: {lead_note}\n"
     output = wrap_step_artifact(step_name, output)
     artifacts.save_artifact(client_id, run_id, step_name, output)
     logger.info("step complete %s", step_name)
@@ -942,24 +1057,40 @@ def run_step_2(client_id: str, run_id: str, previous_artifact: str = "") -> str:
 def run_step_3(client_id: str, run_id: str, previous_artifact: str = "") -> str:
     step_name = "research"
     step_label = _step_label(step_name)
-    serp_digest = (previous_artifact or "").strip() or _load_prior_artifact(
-        client_id, run_id, "serp_research"
-    )
+    # previous_artifact may be layout_research when the full chain runs in order.
+    prior = (previous_artifact or "").strip()
+    serp_digest = _load_prior_artifact(client_id, run_id, "serp_research")
+    layout_doc = _load_prior_artifact(client_id, run_id, "layout_research")
+    if prior and "LAYOUT RESEARCH" in prior.upper():
+        layout_doc = prior
+    elif prior and not serp_digest.strip():
+        serp_digest = prior
     if not serp_digest.strip():
         raise RuntimeError("SERP research is missing: run serp_research before the analysis.")
+    from . import layout_research as layout_mod
+    from .step_markers import extract_step_body
+
+    layout_body = extract_step_body("layout_research", layout_doc) or layout_doc
+    measured = layout_mod.format_measured_competitor_layout_block(layout_body)
     lang = _run_language(client_id, run_id)
     unique = (
         _t(
             lang,
             "Produce the SERP analysis from the shared TOPIC CARD above and this "
-            "SERP research digest.\n\n",
+            "SERP research digest. When MEASURED COMPETITOR LAYOUT is present, use it "
+            "for Competitor benchmarks (word counts, H2 patterns, images, tables, FAQ) "
+            "instead of inventing numbers.\n\n",
             "Produisez l'analyse des résultats de recherche à partir de la fiche sujet "
-            "partagée ci-dessus et de ce condensé de recherche. Rédigez en français, en "
-            "traduisant les titres de concurrents et le jargon anglais.\n\n",
+            "partagée ci-dessus et de ce condensé de recherche. Quand MEASURED COMPETITOR "
+            "LAYOUT est présent, utilisez-le pour les benchmarks concurrents (longueur, "
+            "H2, images, tableaux, FAQ) au lieu d'inventer des chiffres. Rédigez en "
+            "français, en traduisant les titres de concurrents et le jargon anglais.\n\n",
         )
         + "---SERP RESEARCH DIGEST---\n"
         f"{serp_digest.strip()}\n"
     )
+    if measured.strip():
+        unique += "\n" + measured
     cached = _cached_prompt(
         client_id,
         run_id,
@@ -994,18 +1125,23 @@ def run_step_4(client_id: str, run_id: str, previous_artifact: str = "") -> str:
     unique += editorial_input.outline_format_guidelines_notice()
     if wc_target:
         unique += editorial_input.mandatory_word_count_notice(wc_target)
+    from . import layout_research as layout_mod
     from . import visual_plan
 
+    bench_json = layout_mod.load_layout_benchmark(client_id=client_id, run_id=run_id)
     layout_bits = "\n\n".join(
         part
         for part in (
+            layout_mod.layout_benchmark_as_text(bench_json) if bench_json else "",
             _load_prior_artifact(client_id, run_id, "layout_research"),
             _load_prior_artifact(client_id, run_id, "research"),
             _load_prior_artifact(client_id, run_id, "serp_research"),
         )
         if (part or "").strip()
     )
-    unique += "\n" + visual_plan.format_visual_budget_note(layout_bits) + "\n"
+    unique += "\n" + visual_plan.format_visual_budget_note(
+        layout_bits, layout_benchmark_json=bench_json
+    ) + "\n"
     unique = _with_word_count_user(unique, wc_target)
     cached = _cached_prompt(
         client_id,
@@ -1036,7 +1172,8 @@ def run_step_4(client_id: str, run_id: str, previous_artifact: str = "") -> str:
 
 def run_step_5(client_id: str, run_id: str, previous_artifact: str = "") -> str:
     step_name = "draft"
-    wc_target = _word_count_target_for_run(client_id, run_id)
+    wc_spec = _word_count_spec_for_run(client_id, run_id)
+    wc_target = wc_spec.target if wc_spec else None
     step_label = _step_label(step_name)
     outline = (previous_artifact or "").strip() or _load_prior_artifact(
         client_id, run_id, "outline"
@@ -1066,16 +1203,18 @@ def run_step_5(client_id: str, run_id: str, previous_artifact: str = "") -> str:
         "for diagram/screenshot/chart emit only `![alt](IMAGE: slug)` placeholders "
         "(editors replace them — do not fetch or invent image files).\n"
     )
-    for spec in visual_plan.parse_outline_visuals(outline):
-        if spec.needs_image_placeholder:
-            unique += f"- Planned visual ({spec.section}): {spec.placeholder_markdown()}\n"
-        elif spec.type == "table" and spec.brief:
-            unique += f"- Planned table ({spec.section}): {spec.brief}\n"
+    for vspec in visual_plan.parse_outline_visuals(outline):
+        if vspec.needs_image_placeholder:
+            unique += f"- Planned visual ({vspec.section}): {vspec.placeholder_markdown()}\n"
+        elif vspec.type == "table" and vspec.brief:
+            unique += f"- Planned table ({vspec.section}): {vspec.brief}\n"
     if wc_target:
-        unique += editorial_input.mandatory_word_count_notice(wc_target)
-        unique += editorial_input.draft_word_count_requirement(wc_target)
-        unique += editorial_input.draft_section_budget_guidance(outline, wc_target)
-    unique = _with_word_count_user(unique, wc_target)
+        unique += editorial_input.mandatory_word_count_notice(wc_target, spec=wc_spec)
+        unique += editorial_input.draft_word_count_requirement(wc_target, spec=wc_spec)
+        unique += editorial_input.draft_section_budget_guidance(
+            outline, wc_target, spec=wc_spec
+        )
+    unique = _with_word_count_user(unique, wc_target, spec=wc_spec)
     cached = _cached_prompt(
         client_id,
         run_id,
@@ -1083,6 +1222,7 @@ def run_step_5(client_id: str, run_id: str, previous_artifact: str = "") -> str:
         unique_suffix=unique,
         step_label=step_label,
         wc_target=wc_target,
+        wc_spec=wc_spec,
         step_name=step_name,
     )
     output = _chat_complete(
@@ -1097,6 +1237,7 @@ def run_step_5(client_id: str, run_id: str, previous_artifact: str = "") -> str:
             wc_target,
             cached=cached,
             outline=outline,
+            spec=wc_spec,
         )
         words = editorial_input.count_article_words(output)
         logger.info(
@@ -1112,7 +1253,10 @@ def run_step_5(client_id: str, run_id: str, previous_artifact: str = "") -> str:
     )
     # Format repair can inflate length — re-assert the generation window.
     if wc_target:
-        low, high = editorial_input.word_count_bounds(wc_target)
+        if wc_spec is not None:
+            low, high = wc_spec.bounds()
+        else:
+            low, high = editorial_input.word_count_bounds(wc_target)
         words = editorial_input.count_article_words(output)
         if words < low or words > high:
             output = _ensure_draft_word_count(
@@ -1120,6 +1264,7 @@ def run_step_5(client_id: str, run_id: str, previous_artifact: str = "") -> str:
                 wc_target,
                 cached=cached,
                 outline=outline,
+                spec=wc_spec,
             )
             words = editorial_input.count_article_words(output)
         logger.info("draft final word count %s (target %s)", words, wc_target)
@@ -1278,16 +1423,25 @@ def run_step_7(client_id: str, run_id: str, previous_artifact: str = "") -> str:
                 client_id=client_id,
                 run_id=run_id,
             )
+            report = {
+                "kind": "advisory",
+                "intent": intent,
+                "issues": [f.to_dict() for f in findings],
+            }
+            # Canonical advisory artifact name (also mirrored as .quality.json for the UI).
+            try:
+                artifacts._write_json_atomic(
+                    artifacts.get_run_dir(client_id, run_id) / "lead_gen_check.json",
+                    report,
+                )
+            except Exception:
+                logger.exception("lead_gen_check.json write failed (ignored)")
             if findings:
                 quality_execution.save_diagnostic(
                     client_id,
                     run_id,
                     "lead_gen_check",
-                    {
-                        "kind": "advisory",
-                        "intent": intent,
-                        "issues": [f.to_dict() for f in findings],
-                    },
+                    report,
                 )
                 logger.info(
                     "lead_gen_check: %s advisory finding(s) for intent=%s",

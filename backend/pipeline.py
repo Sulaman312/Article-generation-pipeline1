@@ -7,6 +7,7 @@ from .pipeline_steps import ARTICLE_STEP_ORDER
 STEP_RUNNERS = {
     "topic_card": steps.run_step_1,
     "serp_research": steps.run_serp_research,
+    "layout_research": steps.run_layout_research,
     "research": steps.run_step_3,
     "source_research": steps.run_source_research,
     "assignment_brief": steps.run_step_2,

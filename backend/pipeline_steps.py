@@ -3,6 +3,7 @@
 ARTICLE_STEP_ORDER = [
     "topic_card",
     "serp_research",
+    "layout_research",
     "research",
     "source_research",
     "assignment_brief",

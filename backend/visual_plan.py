@@ -146,8 +146,14 @@ def target_image_count(
     *,
     default_min: int = 2,
     default_max: int = 3,
+    layout_benchmark_json: dict | None = None,
 ) -> tuple[int, int]:
-    """Return (min, max) in-text image target from layout/SERP benchmark text."""
+    """Return (min, max) in-text image target from layout/SERP benchmark text or JSON."""
+    if isinstance(layout_benchmark_json, dict):
+        mi = layout_benchmark_json.get("median_images")
+        if isinstance(mi, (int, float)) and mi >= 1:
+            n = max(1, int(round(mi)))
+            return n, n
     text = layout_benchmark or ""
     for pattern in (_IMAGES_MEDIAN_RE, _IMAGE_COUNT_BULLET_RE):
         m = pattern.search(text)
@@ -171,8 +177,14 @@ def count_image_placeholders(article: str) -> int:
     return n
 
 
-def format_visual_budget_note(layout_benchmark: str | None = None) -> str:
-    lo, hi = target_image_count(layout_benchmark)
+def format_visual_budget_note(
+    layout_benchmark: str | None = None,
+    *,
+    layout_benchmark_json: dict | None = None,
+) -> str:
+    lo, hi = target_image_count(
+        layout_benchmark, layout_benchmark_json=layout_benchmark_json
+    )
     return (
         f"VISUAL BUDGET (from layout/SERP benchmarks when available): plan about "
         f"{lo}–{hi} in-text image placeholders (`![alt](IMAGE: slug)`) plus markdown "
@@ -196,6 +208,7 @@ def check_visuals(
     *,
     layout_benchmark: str | None = None,
     outline_text: str | None = None,
+    layout_benchmark_json: dict | None = None,
 ) -> list[VisualFinding]:
     """Advisory checks: missing/poor alt, image count far below benchmark."""
     findings: list[VisualFinding] = []
@@ -222,7 +235,9 @@ def check_visuals(
                 )
             )
 
-    lo, hi = target_image_count(layout_benchmark)
+    lo, hi = target_image_count(
+        layout_benchmark, layout_benchmark_json=layout_benchmark_json
+    )
     # Prefer outline VISUAL image specs when present.
     if outline_text:
         planned = [

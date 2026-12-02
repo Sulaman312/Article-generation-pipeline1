@@ -8,6 +8,8 @@ You will receive in the user message:
 - **TOPIC CARD (Step 1)** — keyword, intent, angles, Semrush-verbatim fields when present
 - **RESEARCH SUMMARY** — condensed SERP gaps, briefing hooks, and source URLs (not the raw SERP / ATP / PAA dumps)
 - **RESEARCH AUDIT** — approved FAQ, case study, original proof, supporting cluster, flagged claims
+- **LAYOUT BENCHMARKS** — measured competitor medians (words, H2s, images, CTAs, tables/FAQ share)
+  and common H2 order when layout research ran
 - **ORIGINAL ASSETS** — per-article client assets and/or proof_library (never invent if missing)
 - **INTERNAL LINK CANDIDATES** — real pages from the workspace keyword registry (title, URL/slug,
   keyword, intent). Prefer these for internal links. Never invent URLs.
@@ -52,14 +54,20 @@ WHAT THIS ARTICLE MUST AVOID:
   - [specific failure mode — e.g. "Do not open with a definition of AI automation — the reader already knows what it is"]
   - [specific failure mode]
   - [specific failure mode]
+PAGE LAYOUT:
+  - [1–3 lines: target depth from LAYOUT BENCHMARKS median_words (or SERP range); images ~median_images;
+    whether to include a comparison table / FAQ based on share_tables / share_faq; note CTA density vs median_ctas]
+  - [If common_h2_order is present, state that the outline should follow that shared section sequence
+    unless the PLAYBOOK requires a different mandatory slot]
 SUGGESTED STRUCTURE:
   - H2: [section name]: [one line: what this section accomplishes for the reader, not just what it covers]
   - H2: [section name]: [one line: what this section accomplishes for the reader]
   - H2: [section name]: [one line: what this section accomplishes for the reader]
   [Follow the PLAYBOOK section plan — e.g. commercial must include a Comparison table and Selection criteria;
    informational must include Definition / How it works / Examples / FAQ; solution_page must include
-   Problem / Solution / How it works / Proof / Pricing-or-timeline / FAQ. 4–6 H2s for the main body unless
-   the playbook requires more.]
+   Problem / Solution / How it works / Proof / Pricing-or-timeline / FAQ. When LAYOUT BENCHMARKS lists
+   common_h2_order, align H2 sequence with that order while still satisfying playbook-required slots.
+   4–6 H2s for the main body unless the playbook requires more.]
 POST-H1 KEY TAKEAWAYS:
   - [Plan the **## Key takeaways** block (40–80 words) immediately after H1, then a hero image
     before the first content H2. Write 3–5 actionable takeaways (know / decide / do) — **not** an

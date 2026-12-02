@@ -60,22 +60,51 @@ def _seed_trust_meta_from_existing(client_id: str, run_id: str, article: str) ->
 
 def run_layout_research(client_id: str, run_id: str, previous_artifact: str = "") -> str:
     step_name = "layout_research"
-    manual = _manual(client_id, run_id)
-    url = refresh_input.existing_url_from_manual(manual)
-    body = layout_research.run_layout_research_for_url(url)
-    # Attach SERP excerpt for human context (non-fetched).
-    serp = extract_step_body("serp_research", previous_artifact) or extract_step_body(
-        "serp_research", _load(client_id, run_id, "serp_research")
-    )
-    if serp.strip():
-        clip = serp.strip()
-        if len(clip) > 4000:
-            clip = clip[:4000].rsplit("\n", 1)[0] + "\n[… truncated …]"
-        body = body.rstrip() + "\n\n## SERP digest (context)\n" + clip + "\n"
-    output = wrap_step_artifact(step_name, body)
-    artifacts.save_artifact(client_id, run_id, step_name, output)
-    logger.info("step complete %s", step_name)
-    return output
+    run_dir = artifacts.get_run_dir(client_id, run_id)
+    try:
+        if not bool(getattr(config, "LAYOUT_RESEARCH_ENABLED", True)):
+            bench = layout_research.empty_benchmark(note="LAYOUT_RESEARCH_ENABLED=0")
+            body = layout_research.format_layout_report(
+                note="Layout research disabled (LAYOUT_RESEARCH_ENABLED=0).",
+                benchmark=bench,
+            )
+            layout_research.write_layout_benchmark(run_dir, bench)
+            output = wrap_step_artifact(step_name, body)
+            artifacts.save_artifact(client_id, run_id, step_name, output)
+            logger.info("step complete %s (disabled)", step_name)
+            return output
+
+        manual = _manual(client_id, run_id)
+        url = refresh_input.existing_url_from_manual(manual)
+        body, bench = layout_research.run_layout_research_for_url_with_benchmark(url)
+        # Attach SERP excerpt for human context (non-fetched).
+        serp = extract_step_body("serp_research", previous_artifact) or extract_step_body(
+            "serp_research", _load(client_id, run_id, "serp_research")
+        )
+        if serp.strip():
+            clip = serp.strip()
+            if len(clip) > 4000:
+                clip = clip[:4000].rsplit("\n", 1)[0] + "\n[… truncated …]"
+            body = body.rstrip() + "\n\n## SERP digest (context)\n" + clip + "\n"
+        layout_research.write_layout_benchmark(run_dir, bench)
+        output = wrap_step_artifact(step_name, body)
+        artifacts.save_artifact(client_id, run_id, step_name, output)
+        logger.info("step complete %s", step_name)
+        return output
+    except Exception:
+        logger.exception("refresh layout_research failed (non-fatal)")
+        bench = layout_research.empty_benchmark(note="layout_research crashed (ignored)")
+        body = layout_research.format_layout_report(
+            note="Layout research crashed — treated as non-fatal.",
+            benchmark=bench,
+        )
+        try:
+            layout_research.write_layout_benchmark(run_dir, bench)
+        except Exception:
+            logger.exception("layout_benchmark.json write failed")
+        output = wrap_step_artifact(step_name, body)
+        artifacts.save_artifact(client_id, run_id, step_name, output)
+        return output
 
 
 def run_research_delta(client_id: str, run_id: str, previous_artifact: str = "") -> str:
@@ -408,16 +437,24 @@ def run_refresh_final_output(client_id: str, run_id: str, previous_artifact: str
                 client_id=client_id,
                 run_id=run_id,
             )
+            report = {
+                "kind": "advisory",
+                "intent": intent,
+                "issues": [f.to_dict() for f in findings],
+            }
+            try:
+                artifacts._write_json_atomic(
+                    artifacts.get_run_dir(client_id, run_id) / "lead_gen_check.json",
+                    report,
+                )
+            except Exception:
+                logger.exception("lead_gen_check.json write failed (ignored)")
             if findings:
                 quality_execution.save_diagnostic(
                     client_id,
                     run_id,
                     "lead_gen_check",
-                    {
-                        "kind": "advisory",
-                        "intent": intent,
-                        "issues": [f.to_dict() for f in findings],
-                    },
+                    report,
                 )
         except Exception:
             logger.exception("lead_gen_check advisory hook failed (ignored)")

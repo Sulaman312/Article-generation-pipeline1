@@ -57,6 +57,10 @@ PLAYBOOK_DOC_LABEL = "PLAYBOOK"
 INTERNAL_LINK_CANDIDATES_KEY = "internal_link_candidates"
 INTERNAL_LINK_CANDIDATES_LABEL = "INTERNAL LINK CANDIDATES"
 
+# Virtual: aggregate layout_benchmark.json (+ layout_research fallback).
+LAYOUT_BENCHMARKS_KEY = "layout_benchmarks"
+LAYOUT_BENCHMARKS_LABEL = "LAYOUT BENCHMARKS"
+
 # Only the documents each Claude step actually needs. Missing artifacts are omitted.
 # PLAYBOOK is listed first (stable per intent); run artifacts follow (per-article).
 STEP_SHARED_DOCS: dict[str, tuple[tuple[str, str], ...]] = {
@@ -76,12 +80,14 @@ STEP_SHARED_DOCS: dict[str, tuple[tuple[str, str], ...]] = {
         ("TOPIC CARD", "topic_card"),
         ("RESEARCH SUMMARY", RESEARCH_SUMMARY_KEY),
         ("RESEARCH AUDIT", "research_audit"),
+        (LAYOUT_BENCHMARKS_LABEL, LAYOUT_BENCHMARKS_KEY),
         (INTERNAL_LINK_CANDIDATES_LABEL, INTERNAL_LINK_CANDIDATES_KEY),
     ),
     "outline": (
         (PLAYBOOK_DOC_LABEL, PLAYBOOK_KEY),
         ("ASSIGNMENT BRIEF", "assignment_brief"),
         ("RESEARCH SUMMARY", RESEARCH_SUMMARY_KEY),
+        (LAYOUT_BENCHMARKS_LABEL, LAYOUT_BENCHMARKS_KEY),
         (INTERNAL_LINK_CANDIDATES_LABEL, INTERNAL_LINK_CANDIDATES_KEY),
     ),
     "draft": (
@@ -465,6 +471,24 @@ def build_research_summary(client_id: str, run_id: str) -> str:
     return text + "\n"
 
 
+def build_layout_benchmarks(client_id: str, run_id: str) -> str:
+    """LAYOUT BENCHMARKS shared doc from layout_benchmark.json (or layout_research.md)."""
+    from . import layout_research as layout_mod
+
+    bench = layout_mod.load_layout_benchmark(client_id=client_id, run_id=run_id)
+    text = layout_mod.format_layout_benchmarks_doc(bench)
+    if text.strip():
+        return text
+    layout_md = _load_artifact_body(client_id, run_id, "layout_research")
+    if not layout_md.strip():
+        return ""
+    return (
+        "=== LAYOUT BENCHMARKS ===\n"
+        f"{layout_md.strip()}\n"
+        "=== END LAYOUT BENCHMARKS ===\n"
+    )
+
+
 def build_shared_documents_block(
     client_id: str, run_id: str, step_name: str = ""
 ) -> str:
@@ -492,12 +516,18 @@ def build_shared_documents_block(
             )
         elif artifact_name == RESEARCH_SUMMARY_KEY:
             body = build_research_summary(client_id, run_id)
+        elif artifact_name == LAYOUT_BENCHMARKS_KEY:
+            body = build_layout_benchmarks(client_id, run_id)
         else:
             body = _load_artifact_body(client_id, run_id, artifact_name)
         if not (body or "").strip():
             continue
-        # Playbook / link-candidate blocks already include their own === headers.
-        if artifact_name in (PLAYBOOK_KEY, INTERNAL_LINK_CANDIDATES_KEY):
+        # Blocks that already include their own === headers.
+        if artifact_name in (
+            PLAYBOOK_KEY,
+            INTERNAL_LINK_CANDIDATES_KEY,
+            LAYOUT_BENCHMARKS_KEY,
+        ):
             sections.append(body.strip() + "\n")
         else:
             sections.append(f"---{label}---\n{body.strip()}\n")
@@ -615,6 +645,8 @@ __all__ = [
     "LEAN_STEPS",
     "INTERNAL_LINK_CANDIDATES_KEY",
     "INTERNAL_LINK_CANDIDATES_LABEL",
+    "LAYOUT_BENCHMARKS_KEY",
+    "LAYOUT_BENCHMARKS_LABEL",
     "PLAYBOOK_DOC_LABEL",
     "PLAYBOOK_KEY",
     "RESEARCH_SUMMARY_KEY",
@@ -624,6 +656,7 @@ __all__ = [
     "build_cached_prompt",
     "build_client_rules_prompt",
     "build_client_system_prompt",
+    "build_layout_benchmarks",
     "build_research_summary",
     "build_shared_documents_block",
     "build_workspace_files_block",

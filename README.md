@@ -105,7 +105,12 @@ Use **Refresh published** on the New article form (`pipeline_id=refresh`). No
 Google or Search Console API — paste the live markdown, primary keyword, intent,
 optional GSC query export (CSV/TSV), and optional refresh reason. An optional URL
 is reference-only; fetch uses the SSRF-safe helper in `backend/layout_research.py`
-and failures are non-fatal.
+and failures are non-fatal. Normal **article** runs also run `layout_research` after
+SERP (best-effort): competitor URLs from the SERP digest are fetched with the same
+SSRF-safe helper (`LAYOUT_RESEARCH_ENABLED`, `LAYOUT_RESEARCH_MAX_PAGES`,
+`LAYOUT_FETCH_TIMEOUT`). Outputs: `layout_research.md` plus `layout_benchmark.json`
+(median words/H2/images/CTAs, table/FAQ share). The research step receives a
+**MEASURED COMPETITOR LAYOUT** block; brief/outline get **LAYOUT BENCHMARKS**.
 
 Reduced chain: SERP → layout → research delta → refresh brief (JSON edits) →
 code-applied patches → fact-check (changed passages only) → final output /
@@ -163,7 +168,10 @@ stats / quotes / customer names / certifications.
 
 `lead_gen_check` emits a **warn** finding `no_original_value` when assets are
 missing or their distinctive numbers/names never appear in the article. The
-run still completes; the warning is in `lead_gen_check.quality.json`.
+run still completes; advisories are written to `lead_gen_check.json` (and mirrored
+to `lead_gen_check.quality.json` when findings exist for the UI). When
+`layout_benchmark.json` is present, lead-gen and visual checks also use those
+medians.
 
 ## Search-intent playbooks
 
@@ -182,11 +190,19 @@ first for prompt-cache friendliness). If the SERP clearly conflicts with the
 chosen intent, the brief flags it in **EDITOR NOTES** and does **not** silently
 change the intent.
 
-Advisory `lead_gen_check` findings are written to `lead_gen_check.quality.json`
-at `final_output` and never block the run. The hard 2-CTA gate is unchanged.
+Advisory `lead_gen_check` findings are written to `lead_gen_check.json` at
+`final_output` (UI also reads `lead_gen_check.quality.json`) and never block the
+run. The hard 2-CTA gate is unchanged (exactly two CTAs, none in the opening).
 
-Settings: `PLAYBOOKS_ENABLED`, `DEFAULT_ARTICLE_INTENT`, `LEAD_GEN_CHECK_ENABLED`
-(see `.env.example`).
+When a CTA slot is missing, `ensure_min_ctas` fills **distinct** soft vs direct
+copy from `lead_gen.md` → playbook → brief CTA PLACEMENT → `cta_guidelines.md`
+→ hardcoded fallbacks (EN/FR). Model-written CTAs that already use the workspace
+href (relative/absolute, trailing slash, query string) are kept. Identical CTAs
+or generic button labels emit a WARN (`CTA_QUALITY_STRICT=1` to block). Empty
+`lead_gen.md` is noted in the brief EDITOR NOTES and the final CTA quality report.
+
+Settings: `PLAYBOOKS_ENABLED`, `DEFAULT_ARTICLE_INTENT`, `LEAD_GEN_CHECK_ENABLED`,
+`CTA_QUALITY_STRICT`, `LAYOUT_RESEARCH_ENABLED` (see `.env.example`).
 
 ## Prompt caching (Phase 2)
 

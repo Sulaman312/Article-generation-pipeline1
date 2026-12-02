@@ -145,8 +145,20 @@ def resolve_cta_html_template(client_id: str) -> str | None:
     return extract_cta_html_template(text or "")
 
 
+def _strip_query_fragment(href: str) -> str:
+    """Drop ``?query`` / ``#fragment`` before comparing destinations."""
+    h = (href or "").strip()
+    if not h:
+        return ""
+    for sep in ("?", "#"):
+        if sep in h:
+            h = h.split(sep, 1)[0]
+    return h.strip()
+
+
 def _norm_href(href: str) -> str:
-    return (href or "").strip().rstrip("/")
+    """Normalize for equality: trim, drop query/fragment, strip trailing slash."""
+    return _strip_query_fragment(href).rstrip("/")
 
 
 _CTA_PATH_TOKENS = (
@@ -160,14 +172,18 @@ _CTA_PATH_TOKENS = (
 
 def _path_of(href: str) -> str:
     h = _norm_href(href)
+    if not h:
+        return ""
     if "://" in h:
         rest = h.split("://", 1)[1]
-        return "/" + rest.split("/", 1)[-1] if "/" in rest else "/"
+        if "/" not in rest:
+            return "/"
+        return "/" + rest.split("/", 1)[1]
     return h if h.startswith("/") else f"/{h}"
 
 
 def _looks_like_cta_href(href: str) -> bool:
-    low = (href or "").lower()
+    low = (_norm_href(href) or href or "").lower()
     return any(tok in low for tok in _CTA_PATH_TOKENS) or "demo" in low
 
 
@@ -178,7 +194,7 @@ def _hrefs_match(a: str, b: str) -> bool:
     if na == nb:
         return True
     pa, pb = _path_of(na), _path_of(nb)
-    if pa == pb:
+    if pa and pb and pa == pb:
         return True
     if na.endswith(nb) or nb.endswith(na):
         return True
@@ -186,28 +202,43 @@ def _hrefs_match(a: str, b: str) -> bool:
     return _looks_like_cta_href(na) and _looks_like_cta_href(nb)
 
 
+def _host_of(url: str) -> str:
+    h = _norm_href(url)
+    if "://" not in h:
+        return ""
+    return h.split("://", 1)[1].split("/", 1)[0].lower()
+
+
 def _same_site_cta(href: str, preferred: str) -> bool:
     """True when href and preferred share a host and look like contact CTAs."""
     a, b = _norm_href(href), _norm_href(preferred)
     if not a or not b:
         return False
-    if "://" not in a and "://" not in b:
-        return False
 
-    def _host(url: str) -> str:
-        if "://" not in url:
-            return ""
-        return url.split("://", 1)[1].split("/", 1)[0].lower()
-
-    ha, hb = _host(a), _host(b)
+    ha, hb = _host_of(a), _host_of(b)
     if ha and hb and ha == hb:
-        return True
+        # Same host: paths may still differ; require CTA-like or equal path.
+        return _path_of(a) == _path_of(b) or (
+            _looks_like_cta_href(a) and _looks_like_cta_href(b)
+        )
     # Absolute article link vs relative preferred (or vice versa).
-    if ha and not hb and _looks_like_cta_href(a):
-        return True
-    if hb and not ha and _looks_like_cta_href(a):
-        return _path_of(a) == _path_of(b) or _looks_like_cta_href(b)
+    if ha and not hb:
+        return _path_of(a) == _path_of(b) or _looks_like_cta_href(a)
+    if hb and not ha:
+        return _path_of(a) == _path_of(b) or _looks_like_cta_href(a)
     return False
+
+
+def href_matches_preferred(href: str, preferred: str | None) -> bool:
+    """Public helper: workspace CTA URL vs a model-written href variant."""
+    pref = (preferred or "").strip()
+    if not pref:
+        return _looks_like_cta_href(href)
+    return (
+        _hrefs_match(href, pref)
+        or _looks_like_cta_href(href)
+        or _same_site_cta(href, pref)
+    )
 
 
 def find_markdown_ctas(article: str, *, cta_href: str | None = None) -> list[MarkdownCta]:
@@ -272,15 +303,10 @@ def find_markdown_ctas(article: str, *, cta_href: str | None = None) -> list[Mar
             continue
 
         href = (link.group("href") or "").strip()
-        # Prefer matching the workspace CTA URL; also accept common CTA paths.
-        # When a preferred href is set, still accept same-site absolute links
-        # (e.g. https://arsuno.ai/contact vs /contact).
+        # Prefer matching the workspace CTA URL; also accept common CTA paths
+        # and equivalent forms (relative/absolute, trailing slash, query string).
         if preferred:
-            if not (
-                _hrefs_match(href, preferred)
-                or _looks_like_cta_href(href)
-                or _same_site_cta(href, preferred)
-            ):
+            if not href_matches_preferred(href, preferred):
                 i += 1
                 continue
         elif not _looks_like_cta_href(href):

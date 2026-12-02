@@ -399,16 +399,18 @@ def normalize_article_links(article: str, clusters: list[str] | None = None) -> 
     return text
 
 
+# Kept for tests / callers that still import the old single-triple map.
+# Prefer ``cta_policy.resolve_cta_fill_plan`` for soft vs direct fills.
 _CTA_COPY: dict[str, tuple[str, str, str]] = {
     "en": (
-        "Want help putting this into practice?",
-        "Talk with our team about your situation and leave with a clear next step.",
-        "Talk to our team",
+        "Want a practical checklist for this?",
+        "Download a short checklist your team can apply on the next project without rewriting your process.",
+        "Get the checklist",
     ),
     "fr": (
-        "Besoin d'aide pour passer à l'action ?",
-        "Parlez de votre situation avec notre équipe et repartez avec une prochaine étape claire.",
-        "Parler à l'équipe",
+        "Besoin d'une checklist concrète ?",
+        "Téléchargez une checklist courte que votre équipe peut appliquer dès le prochain projet.",
+        "Obtenir la checklist",
     ),
 }
 _CTA_SKIP_HEADING = re.compile(
@@ -423,15 +425,15 @@ def count_cta_blocks(article: str, cta_href: str | None) -> int:
     from . import cta_html
 
     n = len(cta_html.find_markdown_ctas(article, cta_href=cta_href))
-    target = (cta_href or "").strip().rstrip("/")
-    if target:
-        n += len(
-            re.findall(
-                r'<a\b[^>]*\bhref\s*=\s*["\']' + re.escape(target) + r"/?[\"']",
-                article,
-                re.I,
-            )
-        )
+    preferred = (cta_href or "").strip()
+    if preferred:
+        for m in re.finditer(
+            r'<a\b[^>]*\bhref\s*=\s*["\']([^"\']+)["\']',
+            article or "",
+            re.I,
+        ):
+            if cta_html.href_matches_preferred(m.group(1), preferred):
+                n += 1
     return n
 
 
@@ -472,17 +474,23 @@ def ensure_min_ctas(
     cta_examples: list[str] | None = None,
     min_ctas: int = MAX_CTAS,
     max_ctas: int = MAX_CTAS,
+    client_id: str = "",
+    run_id: str = "",
+    fill_plan=None,
 ) -> tuple[str, int]:
     """Exactly ``max_ctas`` CTAs, in the middle and at the end, never in the opening.
 
     - CTAs sitting before the first content section (opening block) are removed.
     - Extra CTAs beyond ``max_ctas`` are removed (the last one and the one nearest
       the middle are kept).
-    - Missing CTAs are added: one between sections, one at the end (before the FAQ).
+    - Missing CTAs are added with **distinct** soft (middle) and direct (end) copy.
+    - Model-written CTAs that already use the workspace href (any equivalent form)
+      are kept — href detection is fixed rather than replacing them.
 
     Returns ``(article, number_inserted)``.
     """
     from . import cta_html
+    from . import cta_policy
 
     if not (article or "").strip():
         return article, 0
@@ -512,7 +520,7 @@ def ensure_min_ctas(
         logger.info("removed %s extra CTA block(s) (max %s)", len(extra), max_ctas)
         text = _drop_spans(text, extra)
 
-    # 3. Top up to min_ctas.
+    # 3. Top up to min_ctas — only when detection truly finds fewer than needed.
     have = count_cta_blocks(text, href)
     need = min(min_ctas, max_ctas) - have
     if need <= 0:
@@ -552,42 +560,58 @@ def ensure_min_ctas(
     else:
         wants = ["end"]
 
-    chosen: list[int] = []
+    chosen: list[tuple[int, str]] = []  # (line_slot, soft|direct)
     for want in wants:
+        kind = "soft" if want == "middle" else "direct"
         if want == "middle" and middle:
             target = total * 0.5
             slot = min(middle, key=lambda i: abs(offsets[i] - target))
             middle.remove(slot)
-            chosen.append(slot)
-        elif want == "end" and end_free and end_slot not in chosen:
-            chosen.append(end_slot)
+            chosen.append((slot, kind))
+        elif want == "end" and end_free and end_slot not in {c[0] for c in chosen}:
+            chosen.append((end_slot, kind))
         elif middle:
             slot = min(middle, key=lambda i: abs(offsets[i] - total * 0.8))
             middle.remove(slot)
-            chosen.append(slot)
-        elif end_slot not in chosen:
-            chosen.append(end_slot)
-    if len(chosen) < need and len(lines) not in chosen:
-        chosen.append(len(lines))  # short article: last spot is the very end
+            chosen.append((slot, "soft" if want == "middle" else kind))
+        elif end_slot not in {c[0] for c in chosen}:
+            chosen.append((end_slot, "direct"))
+    if len(chosen) < need and len(lines) not in {c[0] for c in chosen}:
+        chosen.append((len(lines), "direct" if any(k == "soft" for _, k in chosen) else "soft"))
     if not chosen:
         return text, 0
 
-    headline, body, button = _CTA_COPY.get((lang or "en").lower(), _CTA_COPY["en"])
+    plan = fill_plan
+    if plan is None:
+        plan = cta_policy.resolve_cta_fill_plan(
+            client_id=client_id,
+            run_id=run_id,
+            lang=lang,
+        )
+    # Legacy: cta_examples may still tweak the soft button label.
+    soft = plan.soft
+    direct = plan.direct
     for ex in cta_examples or []:
         ex = (ex or "").strip()
         if 1 <= len(ex.split()) <= 6 and "\u2014" not in ex and "\u2013" not in ex:
-            button = ex.rstrip(".")
+            soft = cta_policy.CtaCopy(soft.headline, soft.body, ex.rstrip("."))
             break
 
-    block = f"**{headline}**\n\n{body}\n\n[{button}]({href})\n"
-    for slot in sorted(chosen, reverse=True):
+    for slot, kind in sorted(chosen, key=lambda t: t[0], reverse=True):
+        copy = soft if kind == "soft" else direct
+        block = copy.as_markdown(href)
         if slot >= len(lines):
             while lines and not lines[-1].strip():
                 lines.pop()
             lines.extend([""] + block.split("\n"))
         else:
             lines[slot:slot] = block.split("\n") + [""]
-    logger.info("inserted %s fallback CTA block(s) (model wrote %s)", len(chosen), have)
+    logger.info(
+        "inserted %s fallback CTA block(s) (model wrote %s; sources=%s)",
+        len(chosen),
+        have,
+        getattr(plan, "sources", None),
+    )
     return "\n".join(lines), len(chosen)
 
 
@@ -685,7 +709,9 @@ def _trim_article_llm(article_md: str, target: int, topic: str) -> str:
         article_md,
         target,
         step_label="Final output section trim",
-        max_passes=1,
+        max_passes=None,
+        low=low,
+        high=high,
     )
 
 
@@ -888,12 +914,21 @@ def enforce_final_output(
         )
     # The model sometimes skips CTAs entirely; guarantee at least two.
     from .context_extractor import extract_for_step_7 as _ctx7
+    from . import cta_policy
 
+    cta_plan = cta_policy.resolve_cta_fill_plan(
+        client_id=client_id,
+        run_id=run_id,
+        lang=article_lang,
+    )
     article, _ = ensure_min_ctas(
         article,
         cta_href=cta_href,
         lang=article_lang,
         cta_examples=_ctx7(client_id).get("cta_examples"),
+        client_id=client_id,
+        run_id=run_id,
+        fill_plan=cta_plan,
     )
     # Keep CTAs as markdown through lint / trim / hard gates — HTML wrap is last.
     article = writing_format_enforce.enforce_article(
@@ -923,6 +958,18 @@ def enforce_final_output(
         article, heading=faq_heading, lang=lang
     )
     article = faq_schema.enforce_faq_answer_length(article, heading=faq_heading)
+
+    from . import internal_markers
+
+    article, internal_report = internal_markers.resolve_internal_markers(
+        article,
+        client_id=client_id,
+        run_id=run_id,
+        form_links=form_links,
+        strip_unresolved=bool(
+            getattr(config, "INTERNAL_MARKER_STRIP_UNRESOLVED", True)
+        ),
+    )
 
     if faq_schema.FINAL_OUTPUT_START in text:
         text = faq_schema.replace_final_article_body(text, article)
@@ -961,18 +1008,54 @@ def enforce_final_output(
         cta_href=cta_href,
         lang=article_lang,
         cta_examples=_ctx7(client_id).get("cta_examples"),
+        client_id=client_id,
+        run_id=run_id,
+        fill_plan=cta_plan,
     )
     wrapped = cta_html.apply_workspace_cta_html(
         body_policy, client_id=client_id, cta_href=cta_href
     )
-    if wrapped != body:
+    # HTML wrap keeps model/fallback headline+body; it only shells the markdown.
+    final_body = wrapped
+    if final_body != body:
         if faq_schema.FINAL_OUTPUT_START in text or faq_schema.FINAL_ARTICLE_START in text:
-            text = faq_schema.replace_final_article_body(text, wrapped)
+            text = faq_schema.replace_final_article_body(text, final_body)
         else:
-            text = wrapped
-        logger.info(
-            "workspace HTML CTAs applied for %s (%s markdown CTA block(s))",
-            client_id,
-            len(cta_html.find_markdown_ctas(body, cta_href=cta_href)),
+            text = final_body
+        if wrapped != body_policy:
+            logger.info(
+                "workspace HTML CTAs applied for %s (%s markdown CTA block(s))",
+                client_id,
+                len(cta_html.find_markdown_ctas(body_policy, cta_href=cta_href)),
+            )
+
+    # Append CTA / lead_gen notes for human review.
+    notes: list[str] = []
+    lead_note = cta_policy.lead_gen_fallback_note(cta_plan)
+    if lead_note:
+        notes.append(lead_note)
+    for finding in cta_policy.check_cta_quality(
+        body_policy, cta_href=cta_href, client_id=client_id
+    ):
+        notes.append(f"[{finding['code']}] {finding['message']}")
+    if notes:
+        report = "\n".join(f"- {n}" for n in notes)
+        if "## CTA quality report" not in text:
+            text = text.rstrip() + "\n\n## CTA quality report\n" + report + "\n"
+
+    # Refresh missing brief/form links against the post-CTA body.
+    final_check_body = faq_schema.extract_final_article_body(text) or text
+    if form_links:
+        still_missing = editorial_input.missing_form_internal_links(
+            final_check_body, form_links
         )
+        internal_report.missing_brief_links = [
+            f"{(item.get('title') or 'page').strip()} → {(item.get('href') or '').strip()}"
+            for item in still_missing
+            if (item.get("href") or "").strip()
+        ]
+    report_notes = internal_report.notes()
+    if report_notes and "## Internal links report" not in text:
+        body = "\n".join(f"- {n}" for n in report_notes)
+        text = text.rstrip() + f"\n\n## Internal links report\n{body}\n"
     return text

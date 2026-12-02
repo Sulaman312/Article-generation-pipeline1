@@ -43,7 +43,13 @@ class EnsureMinCtasTests(unittest.TestCase):
         out, n = fo.ensure_min_ctas(ARTICLE, cta_href=HREF, lang="fr")
         self.assertEqual(n, 2)
         self.assertEqual(out.count(f"]({HREF})"), 2)
-        self.assertIn("Besoin d'aide", out)
+        self.assertIn("checklist", out.lower())
+        # Soft and direct must not be identical.
+        from backend import cta_html
+
+        found = cta_html.find_markdown_ctas(out, cta_href=HREF)
+        self.assertEqual(len(found), 2)
+        self.assertNotEqual(found[0].headline, found[1].headline)
         # Never placed in or after FAQ / conclusion.
         self.assertLess(out.rfind(f"]({HREF})"), out.index("## Questions fréquentes"))
 

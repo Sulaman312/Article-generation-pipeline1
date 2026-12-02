@@ -156,6 +156,33 @@ def _env_int(name: str, default: int, *, minimum: int = 1) -> int:
         return default
 
 
+# Max section-trim passes when body prose is over the high bound (hard gates / draft).
+WORD_COUNT_TRIM_MAX_PASSES = _env_int("WORD_COUNT_TRIM_MAX_PASSES", 3)
+
+
+def hard_gates_block_codes() -> set[str]:
+    """Issue codes that fail the step after repairs when they remain.
+
+    ``HARD_GATES_BLOCK_CODES`` is a comma list. When unset, defaults to
+    ``lede_length,word_count`` only if ``HARD_GATES_STRICT`` is on; otherwise empty
+    (keep the article and append a review report).
+    """
+    raw = os.getenv("HARD_GATES_BLOCK_CODES")
+    if raw is not None:
+        return {c.strip().lower() for c in raw.split(",") if c.strip()}
+    if HARD_GATES_STRICT:
+        return {"lede_length", "word_count"}
+    return set()
+
+
+# Exposed for settings UIs / tests (resolved at import; call hard_gates_block_codes() live).
+HARD_GATES_BLOCK_CODES = (
+    (os.getenv("HARD_GATES_BLOCK_CODES") or "").strip()
+    if os.getenv("HARD_GATES_BLOCK_CODES") is not None
+    else ("lede_length,word_count" if HARD_GATES_STRICT else "")
+)
+
+
 # Language used when neither the article form nor the topic says otherwise.
 DEFAULT_ARTICLE_LANGUAGE = (os.getenv("DEFAULT_ARTICLE_LANGUAGE") or "en").strip().lower() or "en"
 
@@ -168,6 +195,26 @@ DEFAULT_ARTICLE_INTENT = (
 )
 # Advisory lead-gen checks at final_output (never block a run).
 LEAD_GEN_CHECK_ENABLED = _env_flag("LEAD_GEN_CHECK_ENABLED")
+# Identical / generic CTA findings: 0 = WARN only, 1 = blocking hard-gate failure.
+CTA_QUALITY_STRICT = _env_flag("CTA_QUALITY_STRICT", default="0")
+
+# When an INTERNAL: Supporting/cluster marker has no resolvable URL, strip it to
+# anchor text in final_output (default on) and report "planned, not linked".
+INTERNAL_MARKER_STRIP_UNRESOLVED = _env_flag(
+    "INTERNAL_MARKER_STRIP_UNRESOLVED", default="1"
+)
+# Content to CMS: allow publishing while INTERNAL: markers remain (default off).
+CMS_ALLOW_INTERNAL_MARKERS = _env_flag("CMS_ALLOW_INTERNAL_MARKERS", default="0")
+
+# Competitor / refresh layout research (SSRF-safe HTML fetch). Best-effort:
+# failures never fail a pipeline run. Default on.
+LAYOUT_RESEARCH_ENABLED = _env_flag("LAYOUT_RESEARCH_ENABLED")
+LAYOUT_RESEARCH_MAX_PAGES = _env_int("LAYOUT_RESEARCH_MAX_PAGES", 5, minimum=1)
+try:
+    LAYOUT_FETCH_TIMEOUT = float(os.getenv("LAYOUT_FETCH_TIMEOUT") or "12")
+except ValueError:
+    LAYOUT_FETCH_TIMEOUT = 12.0
+LAYOUT_FETCH_TIMEOUT = max(1.0, min(60.0, LAYOUT_FETCH_TIMEOUT))
 
 # Keyword registry — cannibalisation / scaled-content guard.
 KEYWORD_REGISTRY_ENABLED = _env_flag("KEYWORD_REGISTRY_ENABLED")
@@ -236,6 +283,7 @@ SUPPORTING_POSTS_USE_BATCH = _env_flag("SUPPORTING_POSTS_USE_BATCH")
 STEP_CONTEXT_FILES = {
     "topic_card": ["context.md"],
     "serp_research": [],
+    "layout_research": [],
     "research": ["context.md", "personas.md"],
     "source_research": ["context.md", "proof_library.md"],
     # Internal sub-artifacts (written inside source_research / draft; not UI steps).
@@ -243,7 +291,12 @@ STEP_CONTEXT_FILES = {
     "paa_faq_research": [],
     "case_study_research": [],
     "research_audit": ["context.md", "proof_library.md"],
-    "assignment_brief": ["context.md", "personas.md", "proof_library.md"],
+    "assignment_brief": [
+        "context.md",
+        "personas.md",
+        "proof_library.md",
+        "lead_gen.md",
+    ],
     "outline": ["context.md", "personas.md"],
     "draft": [
         "context.md",
@@ -259,7 +312,7 @@ STEP_CONTEXT_FILES = {
         "writing_guidelines.md",
     ],
     "fact_check": [],
-    "final_output": ["cta_guidelines.md", "internal_links.md"],
+    "final_output": ["cta_guidelines.md", "lead_gen.md", "internal_links.md"],
     "meta_seo": ["context.md"],
     # Read by the French quality layer (not appended to step prompts as a raw file).
     "french_glossary": ["french_glossary.md"],
@@ -274,6 +327,7 @@ CONTEXT_FILE_LABELS: dict[str, str] = {
     "brand_voice.md": "Brand voice",
     "writing_guidelines.md": "Writing guidelines",
     "cta_guidelines.md": "CTA guidelines (tone, URL, optional HTML template)",
+    "lead_gen.md": "Lead-gen CTA copy (soft + direct triples; optional)",
     "internal_links.md": "Internal linking & clusters",
     "proof_library.md": "Proof library (case studies, certs, product/pricing facts, do-not-claim)",
 }

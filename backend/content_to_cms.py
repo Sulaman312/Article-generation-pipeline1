@@ -253,13 +253,28 @@ def _spaces_outside_links(text: str) -> str:
     return _MD_LINK_EDGE_SPACE.sub(fix, text)
 
 
-def _clean_markdown(text: str) -> str:
+def _clean_markdown(
+    text: str,
+    *,
+    client_id: str = "",
+    run_id: str = "",
+) -> str:
     from . import image_alt
+    from . import internal_markers
 
     text = image_alt.normalize_image_alts(text)
     text = _spaces_outside_links(text)
-    # INTERNAL links: keep only the anchor text for now.
-    text = re.sub(r"\[([^\]]+)\]\(INTERNAL:[^)]*\)", r"\1", text)
+    # Resolve INTERNAL: Supporting / cluster markers to real URLs when known.
+    if client_id:
+        text, _report = internal_markers.resolve_internal_markers(
+            text,
+            client_id=client_id,
+            run_id=run_id,
+            strip_unresolved=True,
+        )
+    else:
+        # No workspace context: keep only the anchor so marker syntax never publishes.
+        text = re.sub(r"\[([^\]]+)\]\(INTERNAL:[^)]*\)", r"\1", text)
     # Image placeholders (src is not a real http link): drop them.
     text = re.sub(r"!\[[^\]]*\]\((?!https?://)[^)]*\)[ \t]*", "", text)
     return text
@@ -390,7 +405,9 @@ def build_post(
         )
         body = trust_pack.get("markdown") or body
 
-    html = _markdown_to_html(_clean_markdown(body))
+    html = _markdown_to_html(
+        _clean_markdown(body, client_id=client_id, run_id=run_id)
+    )
     script = (trust_pack.get("jsonld_script") or "").strip()
     if script:
         html = f"{html}\n{script}" if html else script
@@ -432,8 +449,16 @@ def _previous_send(client_id: str, run_id: str) -> tuple[str, str]:
     return (item.group(1) if item else ""), (coll.group(1) if coll else "")
 
 
-def run_content_to_cms(client_id: str, run_id: str, previous_artifact: str = "") -> str:
+def run_content_to_cms(
+    client_id: str,
+    run_id: str,
+    previous_artifact: str = "",
+    *,
+    allow_internal_markers: bool | None = None,
+) -> str:
     """Create (or update) a CMS draft for this run (provider-specific)."""
+    from . import internal_markers
+
     try:
         final_output = artifacts.load_artifact(client_id, run_id, "final_output")
     except FileNotFoundError as e:
@@ -443,6 +468,25 @@ def run_content_to_cms(client_id: str, run_id: str, previous_artifact: str = "")
     # errors block the send. Nothing is changed here; the editor fixes and re-runs.
     meta_title, meta_description = _recommended_meta(client_id, run_id)
     raw_title, raw_body = _split_title(_article_markdown(final_output), run_id)
+
+    # Resolve known INTERNAL: Supporting markers before the publish gate.
+    resolved_body, _internal_report = internal_markers.resolve_internal_markers(
+        raw_body,
+        client_id=client_id,
+        run_id=run_id,
+        strip_unresolved=False,
+    )
+    allow = (
+        bool(getattr(config, "CMS_ALLOW_INTERNAL_MARKERS", False))
+        if allow_internal_markers is None
+        else bool(allow_internal_markers)
+    )
+    leftover = internal_markers.remaining_internal_markers(resolved_body)
+    if leftover and not allow:
+        raise internal_markers.InternalMarkerPublishError(leftover)
+    # Prefer the resolved body for the rest of the send (paths/URLs substituted).
+    raw_body = resolved_body
+
     publish_check.ensure_publishable(
         client_id=client_id,
         run_id=run_id,

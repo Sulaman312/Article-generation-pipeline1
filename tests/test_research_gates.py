@@ -31,6 +31,10 @@ class UrlVerifyTests(unittest.TestCase):
 class NewPipelineStepsTests(unittest.TestCase):
     def test_order_combines_source_research_and_folds_supporting(self):
         self.assertEqual(
+            ARTICLE_STEP_ORDER.index("research"),
+            ARTICLE_STEP_ORDER.index("layout_research") + 1,
+        )
+        self.assertEqual(
             ARTICLE_STEP_ORDER.index("source_research"),
             ARTICLE_STEP_ORDER.index("research") + 1,
         )
@@ -53,8 +57,12 @@ class NewPipelineStepsTests(unittest.TestCase):
             self.assertNotIn(key, ARTICLE_STEP_ORDER)
             self.assertNotIn(key, STEP_RUNNERS)
         self.assertEqual(STEP_ORDER, ARTICLE_STEP_ORDER)
-        self.assertEqual(len(ARTICLE_STEP_ORDER), 11)
+        self.assertEqual(len(ARTICLE_STEP_ORDER), 12)
         self.assertEqual(ARTICLE_STEP_ORDER[-1], "content_to_cms")
+        self.assertEqual(
+            ARTICLE_STEP_ORDER.index("layout_research"),
+            ARTICLE_STEP_ORDER.index("serp_research") + 1,
+        )
 
     def test_fact_check_uses_draft(self):
         statuses = {name: "done" for name in ARTICLE_STEP_ORDER}

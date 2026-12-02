@@ -104,6 +104,15 @@ def get_quality_diagnostic(client_id: str, run_id: str, step_name: str):
         if bad:
             return bad
     report = quality_execution.load_diagnostic(client_id, run_id, step_name)
+    if not report and step_name == "lead_gen_check":
+        import json
+
+        path = artifacts.get_run_dir(client_id, run_id) / "lead_gen_check.json"
+        if path.exists():
+            try:
+                report = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                report = {}
     if not report and step_name == "draft":
         import json
         path = artifacts.get_run_dir(client_id, run_id) / "draft_preflight.json"

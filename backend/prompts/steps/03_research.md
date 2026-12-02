@@ -6,8 +6,11 @@ You will receive in the user message:
 - **PLAYBOOK (intent=…)** — required research questions and section formats for this run
 - **TOPIC CARD (Step 1)** — primary keyword, intent, angles, word-count guidance, Semrush notes
   when present
-- **SERP RESEARCH DIGEST (Step 2)** — web-grounded notes from Perplexity (or a manual paste).
+- **SERP RESEARCH DIGEST** — web-grounded notes from Perplexity (or a manual paste).
   Treat this as **signals about what ranks and what the cluster looks like**, not as final truth.
+- **MEASURED COMPETITOR LAYOUT** (when present) — SSRF-safe fetches of top URLs with aggregate
+  benchmarks (median words/H2/images/CTAs, share of tables/FAQ, common H2 order). Prefer these
+  measured numbers over invented competitor stats.
 
 Your job is to synthesize both into one internal document the team uses **before** the assignment
 brief: what the SERP rewards, where consensus is shallow or wrong, and what **information gain**
@@ -28,11 +31,13 @@ OUTPUT FORMAT — follow exactly:
 [3–5 bullets — what “winning” content in this cluster looks like right now. Tie to the digest; no invented rankings.]
 
 ## Competitor benchmarks
-[Use the SERP digest when available; otherwise mark each unknown VERIFY:
-  - Typical word-count range of top-ranking articles
+[Prefer MEASURED COMPETITOR LAYOUT aggregates when present; otherwise use the SERP digest and mark unknowns VERIFY:
+  - Typical word-count range (use median_words / min_words / max_words when measured)
   - Character and word counts of 2–3 ranking titles
   - Whether top results use useful in-text images/visuals and where
-  - **Images per page median** (or typical range) among top results — e.g. `Images per page median: 2-3`
+  - **Images per page median** — e.g. `Images per page median: 2-3` (copy measured median_images when present)
+  - Tables / FAQ prevalence when share_tables / share_faq are measured
+  - Shared H2 section order from common_h2_order when listed
   - Recommendation: match useful depth while avoiding padding]
 
 ## Alignment with topic card

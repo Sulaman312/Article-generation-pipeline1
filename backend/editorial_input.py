@@ -3,12 +3,51 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 from . import faq_schema
 from . import writing_format_lint
 
-# Hard ± window around the form Word Count (body prose only — FAQ/JSON-LD excluded).
+# Hard ± window around a single-number form Word Count (body prose only — FAQ/JSON-LD excluded).
+# Explicit ranges like "1800-2200" use the form low..high instead of this tolerance.
 WORD_COUNT_TOLERANCE = 100
+
+_WORD_RANGE_RE = re.compile(
+    r"(\d[\d,]*)\s*(?:[-–—]|to)\s*(\d[\d,]*)",
+    re.IGNORECASE,
+)
+_WORD_SINGLE_RE = re.compile(r"(\d[\d,]*)")
+
+
+@dataclass(frozen=True)
+class WordCountSpec:
+    """Resolved word-count target and gate bounds from the article form."""
+
+    target: int
+    low: int
+    high: int
+    source: str = ""
+    is_range: bool = False
+
+    def bounds(self) -> tuple[int, int]:
+        return self.low, self.high
+
+    def gate_message(self, words: int) -> str:
+        src = (self.source or "").strip()
+        if self.is_range and src:
+            return (
+                f"Body word count is {words:,}; required {self.low:,}-{self.high:,} "
+                f"from the form ({src})."
+            )
+        if self.is_range:
+            return (
+                f"Body word count is {words:,}; required {self.low:,}-{self.high:,} "
+                f"(form range, target midpoint {self.target:,})."
+            )
+        return (
+            f"Body word count is {words:,}; required {self.low:,}–{self.high:,} "
+            f"(target {self.target:,}, FAQ excluded)."
+        )
 
 TOPIC_CARD_START = "---TOPIC CARD START---"
 TOPIC_CARD_END = "---TOPIC CARD END---"
@@ -122,20 +161,67 @@ def invalid_intent_from_manual(raw: dict | None) -> str | None:
     return None
 
 
-def word_count_from_manual(manual: dict | None) -> int | None:
-    """Parse numeric word target from manifest ``manual_inputs``."""
+def _parse_int_token(token: str) -> int | None:
+    try:
+        return int((token or "").replace(",", "").strip())
+    except ValueError:
+        return None
+
+
+def parse_word_count_spec(raw: str | None) -> WordCountSpec | None:
+    """Parse ``1800``, ``1800-2200``, ``1,800 – 2,200``, or ``1800 to 2200``.
+
+    Single numbers keep ±``WORD_COUNT_TOLERANCE`` bounds. Ranges use form low..high
+    with the midpoint as ``target``.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return None
+    m = _WORD_RANGE_RE.search(text)
+    if m:
+        a = _parse_int_token(m.group(1))
+        b = _parse_int_token(m.group(2))
+        if a is None or b is None:
+            return None
+        low, high = (a, b) if a <= b else (b, a)
+        low = max(100, low)
+        high = max(low, high)
+        mid = (low + high) // 2
+        return WordCountSpec(
+            target=mid,
+            low=low,
+            high=high,
+            source=text,
+            is_range=True,
+        )
+    m = _WORD_SINGLE_RE.search(text)
+    if not m:
+        return None
+    n = _parse_int_token(m.group(1))
+    if n is None:
+        return None
+    n = max(100, n)
+    low, high = word_count_bounds(n)
+    return WordCountSpec(
+        target=n,
+        low=low,
+        high=high,
+        source=text,
+        is_range=False,
+    )
+
+
+def word_count_spec_from_manual(manual: dict | None) -> WordCountSpec | None:
     if not isinstance(manual, dict):
         return None
     raw = (manual.get("Word Count") or manual.get("word_count") or "").strip()
-    if not raw:
-        return None
-    m = re.search(r"(\d[\d,]*)", raw)
-    if not m:
-        return None
-    try:
-        return int(m.group(1).replace(",", ""))
-    except ValueError:
-        return None
+    return parse_word_count_spec(raw)
+
+
+def word_count_from_manual(manual: dict | None) -> int | None:
+    """Parse numeric word target from manifest ``manual_inputs`` (midpoint for ranges)."""
+    spec = word_count_spec_from_manual(manual)
+    return spec.target if spec else None
 
 
 def word_count_unit(lang: str | None = None) -> str:
@@ -173,11 +259,28 @@ def word_count_bounds(
     target: int,
     *,
     tolerance: int | None = None,
+    low: int | None = None,
+    high: int | None = None,
 ) -> tuple[int, int]:
-    """Acceptable article body word-count window (±tolerance; FAQ/JSON-LD excluded)."""
+    """Acceptable article body word-count window.
+
+    Prefer explicit ``low``/``high`` (form range). Otherwise ±tolerance around target.
+    """
+    if low is not None and high is not None:
+        lo = max(100, int(low))
+        hi = max(lo, int(high))
+        return lo, hi
     n = max(100, int(target))
     margin = WORD_COUNT_TOLERANCE if tolerance is None else max(25, int(tolerance))
     return max(100, n - margin), n + margin
+
+
+def word_count_bounds_for_spec(spec: WordCountSpec | None, target: int | None = None) -> tuple[int, int]:
+    if spec is not None:
+        return spec.bounds()
+    if target:
+        return word_count_bounds(target)
+    return 100, 100
 
 
 def count_article_words(text: str) -> int:
@@ -214,9 +317,18 @@ def parse_outline_section_budgets(outline: str) -> list[tuple[str, int]]:
     return out
 
 
-def draft_section_budget_guidance(outline: str, target: int) -> str:
+def draft_section_budget_guidance(
+    outline: str,
+    target: int,
+    *,
+    spec: WordCountSpec | None = None,
+) -> str:
     """Instruct the drafter to hit per-H2 budgets that sum near the form target."""
-    low, high = word_count_bounds(target)
+    if spec is not None:
+        low, high = spec.bounds()
+        target = spec.target
+    else:
+        low, high = word_count_bounds(target)
     budgets = parse_outline_section_budgets(outline)
     lines = [
         "\n\n=== SECTION WORD BUDGETS (WRITE TO THESE — DO NOT OVERSHOOT) ===\n",
@@ -303,9 +415,11 @@ def allocate_section_word_caps(
     target: int,
     *,
     outline: str = "",
+    low: int | None = None,
+    high: int | None = None,
 ) -> list[int]:
     """Per-section body word caps totaling ≤ high; FAQ sections get 0 (ignored)."""
-    _low, high = word_count_bounds(target)
+    _low, high = word_count_bounds(target, low=low, high=high)
     budgets = parse_outline_section_budgets(outline)
     non_faq = [i for i, s in enumerate(sections) if not s.get("is_faq")]
     caps = [0] * len(sections)
@@ -344,24 +458,61 @@ def allocate_section_word_caps(
     return caps
 
 
-def word_count_target_from_manifest(manifest: dict | None) -> int | None:
-    """Resolve numeric target from manifest (stored field or manual_inputs)."""
+def word_count_spec_from_manifest(manifest: dict | None) -> WordCountSpec | None:
+    """Resolve full word-count spec from manifest (prefer form ``Word Count``)."""
     if not isinstance(manifest, dict):
         return None
+    spec = word_count_spec_from_manual(manifest.get("manual_inputs"))
+    if spec:
+        return spec
     stored = manifest.get("target_word_count")
     if isinstance(stored, int) and stored > 0:
-        return stored
-    if isinstance(stored, str) and stored.strip().isdigit():
-        return int(stored.strip())
-    return word_count_from_manual(manifest.get("manual_inputs"))
+        low = manifest.get("word_count_low")
+        high = manifest.get("word_count_high")
+        if isinstance(low, int) and isinstance(high, int) and high >= low:
+            return WordCountSpec(
+                target=stored,
+                low=max(100, low),
+                high=high,
+                source=str(manifest.get("word_count_source") or stored),
+                is_range=True,
+            )
+        lo, hi = word_count_bounds(stored)
+        return WordCountSpec(target=stored, low=lo, high=hi, source=str(stored))
+    if isinstance(stored, str) and stored.strip():
+        return parse_word_count_spec(stored)
+    return None
 
 
-def mandatory_word_count_notice(target: int) -> str:
-    low, high = word_count_bounds(target)
+def word_count_target_from_manifest(manifest: dict | None) -> int | None:
+    """Resolve numeric target from manifest (stored field or manual_inputs)."""
+    spec = word_count_spec_from_manifest(manifest)
+    return spec.target if spec else None
+
+
+def mandatory_word_count_notice(
+    target: int,
+    *,
+    spec: WordCountSpec | None = None,
+) -> str:
+    if spec is not None:
+        low, high = spec.bounds()
+        target = spec.target
+        form_line = (
+            f"Word Count: {spec.source or f'{low:,}-{high:,}'} — form range "
+            f"{low:,}–{high:,} (midpoint target {target:,}).\n"
+            if spec.is_range
+            else f"Word Count: {target:,} — the editor entered this number; the draft must hit it.\n"
+        )
+    else:
+        low, high = word_count_bounds(target)
+        form_line = (
+            f"Word Count: {target:,} — the editor entered this number; the draft must hit it.\n"
+        )
     exact = word_count_exact_label(target)
     return (
         f"\n\n=== MANDATORY EDITORIAL TARGET (from article form) ===\n"
-        f"Word Count: {target:,} — the editor entered this number; the draft must hit it.\n"
+        f"{form_line}"
         f"- Topic card: RECOMMENDED WORD COUNT: {exact}\n"
         f"- Brief: WORD COUNT TARGET: {exact}\n"
         f"- Outline: TOTAL ESTIMATED WORD COUNT must be {target:,} words; each H2 section "
@@ -920,11 +1071,21 @@ def internal_links_editorial_notice(manual: dict | None) -> str:
     return "".join(lines)
 
 
-def draft_word_count_requirement(target: int) -> str:
-    low, high = word_count_bounds(target)
+def draft_word_count_requirement(
+    target: int,
+    *,
+    spec: WordCountSpec | None = None,
+) -> str:
+    if spec is not None:
+        low, high = spec.bounds()
+        target = spec.target
+        form = spec.source if spec.is_range else f"{target:,}"
+    else:
+        low, high = word_count_bounds(target)
+        form = f"{target:,}"
     return (
         f"\n\n=== DRAFT LENGTH (NON-NEGOTIABLE — ENFORCED AT GENERATION) ===\n"
-        f"Editor form Word Count: **{target:,}**.\n"
+        f"Editor form Word Count: **{form}**.\n"
         f"Body prose MUST land in **{low:,}–{high:,}** words (FAQ excluded).\n"
         f"Aim for **{target:,}**. Going above **{high:,}** is invalid.\n"
         f"Complete this length in the article H2 sections. FAQ answers stay 2-4 sentence "
@@ -933,20 +1094,38 @@ def draft_word_count_requirement(target: int) -> str:
     )
 
 
-def system_word_count_override(target: int) -> str:
+def system_word_count_override(
+    target: int,
+    *,
+    spec: WordCountSpec | None = None,
+) -> str:
     """Prepended to system prompts so context.md length tables do not override the form."""
-    label = word_count_range_label(target)
+    if spec is not None and spec.is_range:
+        label = f"{spec.low:,}–{spec.high:,} {word_count_unit()}"
+        entered = spec.source or f"{spec.low}-{spec.high}"
+        target = spec.target
+    else:
+        label = word_count_range_label(target)
+        entered = f"{target:,}"
     return (
         f"\n\n=== ARTICLE FORM WORD COUNT (HIGHEST PRIORITY) ===\n"
-        f"The editor set Word Count: {target:,} for this run. Required length: {label}.\n"
+        f"The editor set Word Count: {entered} for this run. Required length: {label}.\n"
         f"This overrides writing_guidelines.md default ranges (e.g. 800–1,200 for checklists) "
         f"and any inferred shorter length from content type.\n"
     )
 
 
-def user_word_count_block(target: int) -> str:
+def user_word_count_block(
+    target: int,
+    *,
+    spec: WordCountSpec | None = None,
+) -> str:
     """Short block prepended to step user messages (brief, outline, draft)."""
-    low, high = word_count_bounds(target)
+    if spec is not None:
+        low, high = spec.bounds()
+        target = spec.target
+    else:
+        low, high = word_count_bounds(target)
     return (
         f"=== REQUIRED ARTICLE LENGTH (from form — do not shorten) ===\n"
         f"WORD COUNT TARGET: {target:,} words (minimum {low:,}, maximum {high:,})\n\n"

@@ -109,6 +109,9 @@ class GateReport:
     body_words: int | None = None
     primary_keyword: str = ""
     faq_count: int = 0
+    repair_attempts: list[str] = field(default_factory=list)
+    word_count_low: int | None = None
+    word_count_high: int | None = None
 
     @property
     def ok(self) -> bool:
@@ -121,6 +124,25 @@ class GateReport:
         lines = ["Hard gates failed:"]
         for i in self.blocking_issues():
             lines.append(f"- [{i.code}] {i.message}")
+        non_blocking = [i for i in self.issues if not i.blocking]
+        for i in non_blocking:
+            lines.append(f"- [{i.code}] {i.message}")
+        if self.repair_attempts:
+            lines.append("Repairs attempted:")
+            for note in self.repair_attempts:
+                lines.append(f"- {note}")
+        remaining: list[str] = []
+        if self.body_words is not None:
+            bound = ""
+            if self.word_count_low is not None and self.word_count_high is not None:
+                bound = f" (required {self.word_count_low:,}-{self.word_count_high:,})"
+            remaining.append(f"body words={self.body_words:,}{bound}")
+        if self.lede_words is not None:
+            remaining.append(
+                f"lede words={self.lede_words:,} (required {LEDE_MIN_WORDS}-{LEDE_MAX_WORDS})"
+            )
+        if remaining:
+            lines.append("Remaining after repairs: " + "; ".join(remaining))
         return "\n".join(lines)
 
     def as_prompt_block(self) -> str:
@@ -513,8 +535,18 @@ def check_no_late_takeaways(article: str) -> GateIssue | None:
     return None
 
 
-def check_word_count(article: str, target: int | None) -> tuple[GateIssue | None, int]:
+def check_word_count(
+    article: str,
+    target: int | None,
+    *,
+    spec: editorial_input.WordCountSpec | None = None,
+) -> tuple[GateIssue | None, int]:
     words = editorial_input.count_article_words(article)
+    if spec is not None:
+        low, high = spec.bounds()
+        if words < low or words > high:
+            return GateIssue("word_count", spec.gate_message(words)), words
+        return None, words
     if not target:
         return None, words
     low, high = editorial_input.word_count_bounds(target)
@@ -528,6 +560,152 @@ def check_word_count(article: str, target: int | None) -> tuple[GateIssue | None
             words,
         )
     return None, words
+
+
+def replace_lede_prose(article: str, new_prose: str) -> str:
+    """Replace only the Key takeaways prose between the opening H2 and the hero image."""
+    text = (article or "").replace("\r\n", "\n")
+    if not text.strip():
+        return article
+    h1 = _H1.search(text)
+    if not h1:
+        return article
+    after_h1_start = h1.end()
+    after_h1 = text[after_h1_start:]
+    h2s = list(_H2.finditer(after_h1))
+    if not h2s or not _OPENING_TAKEAWAYS_H2.match(h2s[0].group(0).strip()):
+        return article
+    zone_end = h2s[1].start() if len(h2s) > 1 else len(after_h1)
+    zone = after_h1[h2s[0].end() : zone_end]
+    img = _IMAGE_MD.search(zone)
+    prose_new = (new_prose or "").strip()
+    new_zone = f"\n\n{prose_new}\n\n"
+    if img:
+        new_zone += zone[img.start() :]
+    rebuilt_after = after_h1[: h2s[0].end()] + new_zone + after_h1[zone_end:]
+    return text[:after_h1_start] + rebuilt_after
+
+
+def _deterministic_lede_fit(prose: str) -> str:
+    """Fit takeaways into LEDE_MIN–LEDE_MAX without inventing claims."""
+    bullets = [m.group(0) for m in re.finditer(r"^[-*+]\s+.+$", prose or "", re.M)]
+    if not bullets:
+        tokens = _word_tokens(prose)
+        if len(tokens) > LEDE_MAX_WORDS:
+            return " ".join(tokens[:LEDE_MAX_WORDS])
+        return (prose or "").strip()
+
+    def _bullet_text(line: str) -> str:
+        return re.sub(r"^[-*+]\s+", "", line).strip()
+
+    bodies = [_bullet_text(b) for b in bullets]
+    # Too long: trim trailing filler from the longest bullets, keep digits/claims.
+    guard = 0
+    while len(_word_tokens("\n".join(f"- {b}" for b in bodies))) > LEDE_MAX_WORDS and guard < 80:
+        guard += 1
+        longest_i = max(range(len(bodies)), key=lambda i: len(_word_tokens(bodies[i])))
+        words = bodies[longest_i].split()
+        if len(words) <= 4:
+            if len(bodies) > TAKEAWAY_BULLET_MIN:
+                bodies.pop(longest_i)
+            else:
+                break
+            continue
+        # Drop a trailing clause after comma/em-dash when present; else last non-digit word.
+        joined = bodies[longest_i]
+        cut = re.split(r"\s*[,—–-]\s+", joined)
+        if len(cut) > 1 and len(_word_tokens(cut[-1])) <= 8:
+            bodies[longest_i] = " ".join(cut[:-1]).rstrip(" ,;:")
+            continue
+        while words and not re.search(r"\d", words[-1]):
+            words.pop()
+            break
+        if not words:
+            break
+        bodies[longest_i] = " ".join(words).rstrip(" ,;:")
+
+    # Too short: keep claims; lightly expand phrasing only by restoring punctuation spacing.
+    text = "\n".join(f"- {b.strip()}" for b in bodies if b.strip())
+    n = len(_word_tokens(text))
+    if n < LEDE_MIN_WORDS and bodies:
+        # Merge cannot invent facts — leave as-is for LLM or report.
+        return text
+    return text
+
+
+def repair_lede_takeaways(
+    article: str,
+    *,
+    lang: str | None = None,
+    allow_llm: bool = True,
+) -> tuple[str, str | None]:
+    """Rewrite only the Key takeaways block to LEDE_MIN–LEDE_MAX. No new facts."""
+    prose = extract_lede_text(article)
+    if not prose.strip():
+        return article, None
+    before = len(_word_tokens(prose))
+    if LEDE_MIN_WORDS <= before <= LEDE_MAX_WORDS:
+        return article, None
+
+    preferred = editorial_input.key_takeaways_heading_for_language(lang or "en")
+    fitted = _deterministic_lede_fit(prose)
+    after_det = len(_word_tokens(fitted))
+    text = replace_lede_prose(article, fitted) if fitted.strip() else article
+
+    if LEDE_MIN_WORDS <= after_det <= LEDE_MAX_WORDS:
+        note = f"lede_length repair (deterministic): {before} → {after_det} words"
+        logger.info("%s", note)
+        return text, note
+
+    if not allow_llm:
+        note = (
+            f"lede_length repair attempted (deterministic only): {before} → {after_det} "
+            f"(required {LEDE_MIN_WORDS}-{LEDE_MAX_WORDS})"
+        )
+        logger.info("%s", note)
+        return text, note
+
+    try:
+        from .integrations import anthropic as claude
+
+        prompt = (
+            f"Rewrite ONLY this {preferred} bullet list so it has "
+            f"{LEDE_MIN_WORDS}-{LEDE_MAX_WORDS} words total.\n"
+            "Rules:\n"
+            f"- Keep every claim and every number; do not invent new facts.\n"
+            f"- Keep {TAKEAWAY_BULLET_MIN}-{TAKEAWAY_BULLET_MAX} markdown bullets.\n"
+            "- Output ONLY the bullet list (no heading, no image, no extra prose).\n\n"
+            f"---TAKEAWAYS---\n{extract_lede_text(text)}\n"
+        )
+        rewritten = claude.chat_complete(
+            "You are a careful editorial assistant. Compress or rephrase without new facts.",
+            prompt,
+            step_label="hard gate lede repair",
+            max_tokens=400,
+            temperature=0.2,
+        ).strip()
+        if rewritten:
+            # Strip accidental heading / fences
+            rewritten = re.sub(r"^```(?:markdown)?\s*", "", rewritten)
+            rewritten = re.sub(r"\s*```$", "", rewritten)
+            rewritten = re.sub(r"^##\s+.+\n+", "", rewritten).strip()
+            n = len(_word_tokens(rewritten))
+            if n > 0:
+                text = replace_lede_prose(text, rewritten)
+                after = len(_word_tokens(extract_lede_text(text)))
+                note = f"lede_length repair (llm): {before} → {after} words"
+                logger.info("%s", note)
+                return text, note
+    except Exception:
+        logger.exception("lede_length LLM repair failed")
+
+    after = len(_word_tokens(extract_lede_text(text)))
+    note = (
+        f"lede_length repair incomplete: {before} → {after} "
+        f"(required {LEDE_MIN_WORDS}-{LEDE_MAX_WORDS})"
+    )
+    logger.info("%s", note)
+    return text, note
 
 
 def _normalize_phrase(s: str) -> str:
@@ -1799,6 +1977,7 @@ def evaluate_article_gates(
     *,
     primary_keyword: str = "",
     word_target: int | None = None,
+    word_count_spec: editorial_input.WordCountSpec | None = None,
     research_audit: str = "",
     case_study_research: str = "",
     paa_faq_research: str = "",
@@ -1813,6 +1992,13 @@ def evaluate_article_gates(
 ) -> GateReport:
     article = _article_body(article_md, stage=stage)
     report = GateReport(primary_keyword=(primary_keyword or "").strip())
+    if word_count_spec is not None:
+        report.word_count_low = word_count_spec.low
+        report.word_count_high = word_count_spec.high
+    elif word_target:
+        lo, hi = editorial_input.word_count_bounds(word_target)
+        report.word_count_low = lo
+        report.word_count_high = hi
 
     if not article.strip():
         report.issues.append(GateIssue("empty", "Article body is empty."))
@@ -1821,6 +2007,7 @@ def evaluate_article_gates(
     lede_issue = check_lede(article, lang=lang)
     if lede_issue:
         report.issues.append(lede_issue)
+        report.lede_words = len(_word_tokens(extract_lede_text(article))) or None
     else:
         report.lede_words = len(_word_tokens(extract_lede_text(article)))
 
@@ -1835,7 +2022,7 @@ def evaluate_article_gates(
     if takeaway_issue:
         report.issues.append(takeaway_issue)
 
-    wc_issue, words = check_word_count(article, word_target)
+    wc_issue, words = check_word_count(article, word_target, spec=word_count_spec)
     report.body_words = words
     if wc_issue:
         report.issues.append(wc_issue)
@@ -1879,6 +2066,41 @@ def evaluate_article_gates(
     return report
 
 
+def check_cta_quality_gates(
+    article: str,
+    *,
+    client_id: str = "",
+    cta_href: str | None = None,
+) -> list[GateIssue]:
+    """WARN (optionally blocking) when CTAs are identical or buttons are generic."""
+    from . import cta_policy
+    from .context_extractor import resolve_cta_href
+
+    href = cta_href
+    if not href and client_id:
+        try:
+            href = resolve_cta_href(client_id)
+        except Exception:
+            href = None
+    issues: list[GateIssue] = []
+    for finding in cta_policy.check_cta_quality(
+        article, cta_href=href, client_id=client_id
+    ):
+        issues.append(
+            GateIssue(
+                finding["code"],
+                finding["message"],
+                blocking=bool(finding.get("blocking")),
+            )
+        )
+    note = cta_policy.lead_gen_fallback_note(client_id=client_id)
+    if note:
+        issues.append(
+            GateIssue("lead_gen_empty", note, blocking=False)
+        )
+    return issues
+
+
 def _repair_failing_parts(
     article: str,
     report: GateReport,
@@ -1888,13 +2110,17 @@ def _repair_failing_parts(
     flagged: list[str] | None = None,
     fail_urls: list[str] | None = None,
     word_target: int | None = None,
+    word_count_spec: editorial_input.WordCountSpec | None = None,
+    outline: str = "",
     allow_llm: bool = True,
+    repair_log: list[str] | None = None,
 ) -> str:
     """Fix only the failing parts. Never regenerates the full article."""
     from . import writing_format_lint as lint
     from . import word_count_enforce
 
     text = article or ""
+    log = repair_log if repair_log is not None else []
     codes = {i.code for i in report.blocking_issues()}
     if "uncited_number" in codes:
         text = generalize_uncited_numbers(text, lang=lang)
@@ -1906,16 +2132,52 @@ def _repair_failing_parts(
         text = french_language.apply_glossary_replacements(text, glossary)
     if codes & {"transition_words", "repeated_sentence_start"}:
         text, _ = lint.apply_deterministic_fixes(text, lang=lang)
-    if word_target and "word_count" in codes:
+    if "lede_length" in codes:
+        text, note = repair_lede_takeaways(text, lang=lang, allow_llm=allow_llm)
+        if note:
+            log.append(note)
+    target = word_count_spec.target if word_count_spec else word_target
+    if target and "word_count" in codes:
+        if word_count_spec is not None:
+            low, high = word_count_spec.bounds()
+        else:
+            low, high = editorial_input.word_count_bounds(int(target))
         current = editorial_input.count_article_words(text)
-        _low, high = editorial_input.word_count_bounds(word_target)
-        if allow_llm and current > high:
+        if current > high:
+            before = current
             text = word_count_enforce.trim_article_by_sections(
                 text,
-                word_target,
+                int(target),
                 step_label="Hard gate longest-section trim",
-                max_passes=1,
+                outline=outline or "",
+                max_passes=None,
+                low=low,
+                high=high,
+                spec=word_count_spec,
+                prefer_drop_redundant=True,
+                repair_log=log,
             )
+            after = editorial_input.count_article_words(text)
+            if not any(n.startswith("word_count") for n in log):
+                log.append(
+                    f"word_count trim: {before:,} → {after:,} "
+                    f"(bounds {low:,}-{high:,})"
+                )
+        elif current < low:
+            thin = word_count_enforce.outline_thin_sections(text, outline or "")
+            if thin:
+                note = (
+                    f"word_count short: {current:,} < {low:,}; "
+                    f"outline sections lacking planned content: {'; '.join(thin)}"
+                )
+            else:
+                note = (
+                    f"word_count short: {current:,} < {low:,}; "
+                    "no outline section budgets available to name gaps "
+                    "(will not invent facts to pad)"
+                )
+            log.append(note)
+            logger.info("%s", note)
     return text
 
 
@@ -1965,7 +2227,8 @@ def enforce_article_gates(
     manual = manifest.get("manual_inputs")
     if not isinstance(manual, dict):
         manual = {}
-    word_target = editorial_input.word_count_target_from_manifest(manifest)
+    word_count_spec = editorial_input.word_count_spec_from_manifest(manifest)
+    word_target = word_count_spec.target if word_count_spec else None
     require_faq = editorial_input.should_include_faq(manual)
 
     def _load(step: str) -> str:
@@ -1976,6 +2239,7 @@ def enforce_article_gates(
 
     brief = _load("assignment_brief")
     topic_card = _load("topic_card")
+    outline = _load("outline")
     # The article-form seed is the main keyword. Topic-card rewrites must not replace it.
     primary = (
         (manual.get("Seed Keyword") or manual.get("seed_keyword") or "").strip()
@@ -1986,7 +2250,16 @@ def enforce_article_gates(
     research_audit = _load("research_audit")
     case_study = _load("case_study_research")
     paa = _load("paa_faq_research")
-    layout_benchmark = "\n\n".join(
+    layout_benchmark_parts: list[str] = []
+    try:
+        from . import layout_research as layout_mod
+
+        bench_json = layout_mod.load_layout_benchmark(client_id=client_id, run_id=run_id)
+        if bench_json:
+            layout_benchmark_parts.append(layout_mod.layout_benchmark_as_text(bench_json))
+    except Exception:
+        pass
+    layout_benchmark_parts.extend(
         part
         for part in (
             _load("layout_research"),
@@ -1995,6 +2268,7 @@ def enforce_article_gates(
         )
         if (part or "").strip()
     )
+    layout_benchmark = "\n\n".join(layout_benchmark_parts)
     form_internal_links = editorial_input.parse_form_internal_links(manual)
     allowed_faq = parse_audit_approved_faq(research_audit) or paa_faq.extract_recommended_faq_questions(
         paa
@@ -2052,11 +2326,14 @@ def enforce_article_gates(
             allowed_faq = questions
         return fixed
 
+    repair_log: list[str] = []
+
     def _evaluate(current_text: str) -> GateReport:
         rep = evaluate_article_gates(
             current_text,
             primary_keyword=primary,
             word_target=word_target,
+            word_count_spec=word_count_spec,
             research_audit=research_audit,
             lang=faq_lang,
             case_study_research=case_study,
@@ -2070,6 +2347,15 @@ def enforce_article_gates(
             keyword_mode=keyword_rule_mode(),
         )
         rep.issues.extend(faq_issues)
+        if stage == "final":
+            rep.issues.extend(
+                check_cta_quality_gates(
+                    _article_body(current_text, stage=stage),
+                    client_id=client_id,
+                )
+            )
+        if repair_log:
+            rep.repair_attempts = list(repair_log)
         return rep
 
     current = _replace_stage_body(
@@ -2091,7 +2377,7 @@ def enforce_article_gates(
 
     logger.warning("hard gates failed (%s): %s", stage, report.failure_message())
 
-    if allow_llm_repair and report.blocking_issues():
+    if report.blocking_issues():
         try:
             repaired = _repair_failing_parts(
                 _article_body(current, stage=stage),
@@ -2101,7 +2387,10 @@ def enforce_article_gates(
                 flagged=flagged_claims,
                 fail_urls=fail_urls,
                 word_target=word_target,
-                allow_llm=True,
+                word_count_spec=word_count_spec,
+                outline=outline,
+                allow_llm=allow_llm_repair,
+                repair_log=repair_log,
             )
             repaired = _faq_quality(_correct(repaired))
             current = _replace_stage_body(current, repaired, stage=stage)
@@ -2113,7 +2402,19 @@ def enforce_article_gates(
         logger.info("hard gates passed after local repair (%s)", stage)
         return current
 
-    if raise_on_fail and getattr(config, "HARD_GATES_STRICT", False):
+    remaining = {i.code for i in report.issues}
+    block_codes = set()
+    try:
+        block_codes = set(config.hard_gates_block_codes())
+    except Exception:
+        block_codes = set()
+    should_fail = False
+    if raise_on_fail:
+        if remaining & block_codes:
+            should_fail = True
+        elif getattr(config, "HARD_GATES_STRICT", False) and report.blocking_issues():
+            should_fail = True
+    if should_fail:
         raise HardGateError(report)
 
     body = _article_body(current, stage=stage)

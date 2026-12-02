@@ -143,6 +143,8 @@ def _builtin_specs_by_filename() -> dict[str, dict]:
         row["builtin"] = True
         row["removable"] = False
         out[row["filename"]] = row
+    from . import cta_policy
+
     _CTA_GUIDELINES_PLACEHOLDER = (
         "# CTA guidelines\n\n"
         "### 1. CTA Philosophy\n\n"
@@ -164,16 +166,21 @@ def _builtin_specs_by_filename() -> dict[str, dict]:
         if fn in out:
             continue
         label = config.CONTEXT_FILE_LABELS.get(fn, fn)
-        placeholder = (
-            _CTA_GUIDELINES_PLACEHOLDER
-            if fn == "cta_guidelines.md"
-            else f"# {label}\n"
-        )
+        if fn == "cta_guidelines.md":
+            placeholder = _CTA_GUIDELINES_PLACEHOLDER
+        elif fn == cta_policy.LEAD_GEN_FILENAME:
+            placeholder = cta_policy.lead_gen_placeholder()
+        else:
+            placeholder = f"# {label}\n"
         description = (
             "CTA tone, contact URL, and optional HTML embed template "
             "(shell fixed per workspace; headline/body/button change per article)."
             if fn == "cta_guidelines.md"
-            else f"Pipeline context — {label}."
+            else (
+                "Optional soft + direct CTA triples for final_output fills."
+                if fn == cta_policy.LEAD_GEN_FILENAME
+                else f"Pipeline context — {label}."
+            )
         )
         out[fn] = {
             "filename": fn,
@@ -765,8 +772,9 @@ def save_run_manifest(
     mi = manual_inputs if manual_inputs is not None else prev_manual
 
     twc = target_word_count
-    if twc is None and mi:
-        twc = editorial_input.word_count_from_manual(mi)
+    wc_spec = editorial_input.word_count_spec_from_manual(mi) if mi else None
+    if twc is None and wc_spec:
+        twc = wc_spec.target
     if twc is None:
         twc = prev_target_wc
 
@@ -785,6 +793,15 @@ def save_run_manifest(
         payload["manual_inputs"] = mi
     if twc:
         payload["target_word_count"] = int(twc)
+    if wc_spec and wc_spec.is_range:
+        payload["word_count_low"] = int(wc_spec.low)
+        payload["word_count_high"] = int(wc_spec.high)
+        payload["word_count_source"] = wc_spec.source
+    elif isinstance(prev.get("word_count_low"), int) and isinstance(prev.get("word_count_high"), int):
+        payload["word_count_low"] = prev["word_count_low"]
+        payload["word_count_high"] = prev["word_count_high"]
+        if prev.get("word_count_source"):
+            payload["word_count_source"] = prev["word_count_source"]
     st = step_timings if step_timings is not None else prev_step_timings
     if st is not None:
         payload["step_timings"] = st

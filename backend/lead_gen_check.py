@@ -181,30 +181,80 @@ def check_article(
 
     benchmark = (layout_benchmark or "").strip()
     outline = (outline_text or "").strip()
-    if client_id and run_id and (not benchmark or not outline):
+    bench_json: dict | None = None
+    if client_id and run_id:
         try:
             from . import artifacts
+            from . import layout_research as layout_mod
 
+            bench_json = layout_mod.load_layout_benchmark(
+                client_id=client_id, run_id=run_id
+            )
             if not outline:
                 try:
                     outline = artifacts.load_artifact(client_id, run_id, "outline")
                 except FileNotFoundError:
                     outline = ""
             if not benchmark:
-                parts = []
-                for name in ("layout_research", "research", "serp_research"):
-                    try:
-                        parts.append(artifacts.load_artifact(client_id, run_id, name))
-                    except FileNotFoundError:
-                        continue
-                benchmark = "\n\n".join(p for p in parts if (p or "").strip())
+                if bench_json:
+                    benchmark = layout_mod.layout_benchmark_as_text(bench_json)
+                else:
+                    parts = []
+                    for name in ("layout_research", "research", "serp_research"):
+                        try:
+                            parts.append(artifacts.load_artifact(client_id, run_id, name))
+                        except FileNotFoundError:
+                            continue
+                    benchmark = "\n\n".join(p for p in parts if (p or "").strip())
         except Exception:
             logger.exception("visual benchmark load failed (ignored)")
 
     for vf in visual_plan.check_visuals(
-        body, layout_benchmark=benchmark or None, outline_text=outline or None
+        body,
+        layout_benchmark=benchmark or None,
+        outline_text=outline or None,
+        layout_benchmark_json=bench_json,
     ):
         add(vf.rule, vf.message, severity=vf.severity)
+
+    # Layout-benchmark advisories when aggregate JSON exists.
+    if isinstance(bench_json, dict) and (bench_json.get("pages_measured") or 0) > 0:
+        try:
+            body_words = len(re.findall(r"\b\w+\b", body or ""))
+            median_words = bench_json.get("median_words")
+            if isinstance(median_words, int) and median_words > 0 and body_words > 0:
+                lo = int(median_words * 0.6)
+                hi = int(median_words * 1.6)
+                if body_words < lo or body_words > hi:
+                    add(
+                        "layout_word_count",
+                        f"Article ~{body_words} words vs competitor median_words={median_words} "
+                        f"(soft band {lo}–{hi}).",
+                        severity="advisory",
+                    )
+            median_ctas = bench_json.get("median_ctas")
+            if isinstance(median_ctas, int) and median_ctas >= 2:
+                cta_n = _cta_count_estimate(body)
+                if cta_n < max(1, median_ctas // 2):
+                    add(
+                        "layout_cta_density",
+                        f"Estimated CTA blocks={cta_n}; competitor median_ctas={median_ctas}.",
+                        severity="advisory",
+                    )
+            share_faq = bench_json.get("share_faq")
+            if isinstance(share_faq, (int, float)) and share_faq >= 0.5:
+                if not re.search(
+                    r"(?im)^#{1,3}\s+.*(faq|frequently asked|questions?\s+fr)",
+                    body or "",
+                ):
+                    add(
+                        "layout_faq_expected",
+                        f"Most measured competitors include FAQ (share_faq={share_faq}); "
+                        "none detected in the article.",
+                        severity="advisory",
+                    )
+        except Exception:
+            logger.exception("layout_benchmark advisories failed (ignored)")
 
     return findings
 
