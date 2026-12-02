@@ -682,36 +682,6 @@ export async function getPipelineSteps(pipelineId = "article") {
   return request(`/pipeline/steps${q}`);
 }
 
-export async function getRunCost(clientId, runId) {
-  return request(
-    `/clients/${encodeURIComponent(clientId)}/runs/${encodeURIComponent(runId)}/cost`
-  );
-}
-
-export async function estimateRunCost(clientId, runId, options = {}) {
-  return request(
-    `/clients/${encodeURIComponent(clientId)}/runs/${encodeURIComponent(runId)}/estimate-cost`,
-    {
-      method: "POST",
-      body: JSON.stringify({
-        word_count: options.wordCount,
-        include_optional: Boolean(options.includeOptional),
-      }),
-    }
-  );
-}
-
-export async function listResearchCache() {
-  return request(`/research-cache`);
-}
-
-export async function clearResearchCache({ all = false, key = null } = {}) {
-  return request(`/research-cache`, {
-    method: "DELETE",
-    body: JSON.stringify(all ? { all: true } : { key }),
-  });
-}
-
 export async function getQualityDiagnostic(clientId, runId, stepName) {
   return request(`/clients/${encodeURIComponent(clientId)}/runs/${encodeURIComponent(runId)}/quality/${encodeURIComponent(stepName)}`);
 }

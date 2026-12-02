@@ -539,9 +539,6 @@ def get_run(client_id: str, run_id: str):
 
         wc = editorial_input.word_count_from_manual(data.get("manual_inputs"))
 
-    from backend import cost_tracking
-
-    cost_doc = cost_tracking.load_cost(client_id, run_id)
     return jsonify(
         run_id=run_id,
         client_id=client_id,
@@ -554,9 +551,6 @@ def get_run(client_id: str, run_id: str):
         logo_file=data.get("logo_file"),
         step_timings=display_timings,
         step_errors=data.get("step_errors") or {},
-        cost_one_line=cost_tracking.one_line_total(cost_doc),
-        cost_total_usd=(cost_doc.get("totals") or {}).get("estimated_usd"),
-        cost_budget_reached=bool((cost_doc.get("budget") or {}).get("budget_reached")),
     )
 
 
