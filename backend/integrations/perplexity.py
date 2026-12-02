@@ -109,7 +109,47 @@ def _post_json(url: str, headers: dict[str, str], payload: dict[str, Any]) -> di
             job_control.raise_if_cancelled()
             done, _ = wait([future], timeout=0.4)
             if done:
-                return future.result()
+                data = future.result()
+                _record_perplexity_usage(data, payload)
+                return data
+
+
+def _record_perplexity_usage(data: dict[str, Any], payload: dict[str, Any]) -> None:
+    """Best-effort cost accounting for Sonar calls."""
+    from .. import cost_tracking
+
+    usage = data.get("usage") if isinstance(data, dict) else None
+    inp = out = 0
+    if isinstance(usage, dict):
+        try:
+            inp = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+        except (TypeError, ValueError):
+            inp = 0
+        try:
+            out = int(
+                usage.get("completion_tokens") or usage.get("output_tokens") or 0
+            )
+        except (TypeError, ValueError):
+            out = 0
+    msgs = payload.get("messages") or []
+    chars = sum(
+        len(str(m.get("content") or "")) for m in msgs if isinstance(m, dict)
+    )
+    try:
+        cost_tracking.assert_can_call(kind="step", label="perplexity")
+        cost_tracking.record_call(
+            provider="perplexity",
+            model=_validated_model(),
+            kind="step",
+            input_tokens=inp,
+            output_tokens=out,
+            input_chars=chars,
+            notes="perplexity",
+        )
+    except cost_tracking.BudgetReachedError:
+        raise
+    except Exception:
+        logger.debug("perplexity cost record failed", exc_info=True)
 
 
 def _extract_message_text(data: dict[str, Any]) -> str:

@@ -56,11 +56,19 @@
 
 ## CTAs
 
-- Place **exactly two** CTA blocks per article, never more: one **in between** (at a transition between two H2 sections, after the first content section) and one **at the end** (after the last content section, before the FAQ). **Never** put a CTA in the opening (title, takeaways, hero image, intro) or mid-paragraph.
-- Each CTA has **three elements on separate lines**: bold heading, one-to-two-sentence description, and a markdown link with the button label. Preserve the markdown and spacing; do not collapse into one paragraph.
+- Place **exactly one** CTA block per article: at the **end of the body**, immediately
+  **before** the FAQ heading (or at the end of the body if there is no FAQ). **Never** put
+  a CTA in the opening (title, takeaways, hero image, intro), mid-article, mid-paragraph,
+  or after the FAQ.
+- Put a short **proof** sentence in the paragraph right before the CTA (sourced result,
+  case, compliance fact, or timeline) only from research / proof library — never invent one.
+- The CTA has **three elements on separate lines**: outcome headline, one line saying what
+  happens after the click, and a markdown link with a **specific** button verb
+  (not bare "Contact us" / "Learn more" / "Talk to our team"). A lead magnet may be the
+  offer of this single CTA.
 - CTA href comes from the client workspace artifacts: prefer an explicit URL/path in
   `cta_guidelines.md`, otherwise use the live Website from `context.md` with `/contact`
   (e.g. `https://example.com/contact`). Never use `/demo` or `/request-demo`.
 - If the workspace `cta_guidelines.md` includes an **HTML CTA Template**, still write the
-  three-line markdown CTAs above. Post-processing wraps them in that HTML shell: only the
+  three-line markdown CTA above. Post-processing wraps it in that HTML shell: only the
   headline, body, and button label change per article; CSS and contact URL stay fixed.

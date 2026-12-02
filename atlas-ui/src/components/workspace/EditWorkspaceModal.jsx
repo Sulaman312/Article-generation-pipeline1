@@ -52,6 +52,8 @@ export default function EditWorkspaceModal({
   const [liveUrlBase, setLiveUrlBase] = useState("");
   const [cms, setCms] = useState(EMPTY_CMS);
   const [trust, setTrust] = useState(EMPTY_TRUST);
+  const [costSettings, setCostSettings] = useState(null);
+  const [cacheBusy, setCacheBusy] = useState(false);
   const [loadingSettings, setLoadingSettings] = useState(true);
   const [logoFile, setLogoFile] = useState(null);
   const [logoPreview, setLogoPreview] = useState(null);
@@ -127,6 +129,7 @@ export default function EditWorkspaceModal({
         setLiveUrlBase(nextLive);
         setCms(nextCms);
         setTrust(nextTrust);
+        setCostSettings(data?.cost_settings || null);
         initialRef.current = {
           name: nextName,
           liveUrlBase: nextLive,
@@ -731,6 +734,62 @@ export default function EditWorkspaceModal({
               </div>
             ) : null}
           </fieldset>
+
+          {costSettings ? (
+            <fieldset className="ws-edit-cms">
+              <legend className="ws-edit-cms-legend">Cost &amp; research cache</legend>
+              <p className="manual-article-logo-hint">
+                Budgets and model overrides are set in server env (
+                <code>MAX_COST_PER_ARTICLE</code>, <code>STEP_MODELS</code>
+                ). Optional model-heavy features stay off by default.
+              </p>
+              <ul className="muted" style={{ fontSize: 13, marginTop: 8 }}>
+                <li>
+                  USD cap:{" "}
+                  {Number(costSettings.max_cost_per_article) > 0
+                    ? `$${costSettings.max_cost_per_article}`
+                    : "off"}
+                  {" · "}
+                  repair calls / run: {costSettings.max_repair_calls_per_run}
+                </li>
+                <li>
+                  Research reuse: {costSettings.reuse_research_days} days · cache
+                  entries: {costSettings.research_cache_entries ?? 0}
+                </li>
+                {(costSettings.optional_feature_costs || []).map((f) => (
+                  <li key={f.feature}>
+                    {f.feature}: ~${Number(f.estimated_usd || 0).toFixed(4)}{" "}
+                    {f.enabled ? "(on)" : "(off)"}
+                  </li>
+                ))}
+              </ul>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                style={{ marginTop: 8 }}
+                disabled={busy || cacheBusy}
+                onClick={async () => {
+                  setCacheBusy(true);
+                  try {
+                    const res = await api.clearResearchCache({ all: true });
+                    toast(
+                      `Cleared ${res?.removed ?? 0} research cache entries.`,
+                      { variant: "success" }
+                    );
+                    setCostSettings((prev) =>
+                      prev ? { ...prev, research_cache_entries: 0 } : prev
+                    );
+                  } catch (err) {
+                    toast(err?.message || String(err), { variant: "error" });
+                  } finally {
+                    setCacheBusy(false);
+                  }
+                }}
+              >
+                {cacheBusy ? "Clearing…" : "Invalidate research cache"}
+              </button>
+            </fieldset>
+          ) : null}
 
           {error ? (
             <p className="manual-article-error" role="alert">

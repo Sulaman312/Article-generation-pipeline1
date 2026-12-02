@@ -66,7 +66,7 @@ _BUILTIN_SPECS: list[dict[str, str]] = [
             "## Format (pipeline-enforced)\n"
             "Sentence case headings, BLUF under every H2/H3, max 30 words per sentence, "
             "max 4 sentences per paragraph, ≥30% sentences with transition words, "
-            "no em dashes, 2–3 inline CTAs at H2 breaks.\n\n"
+            "no em dashes, exactly 1 CTA before the FAQ.\n\n"
             "## Avoid\n"
             "- …\n\n"
             "## Preferred words\n"

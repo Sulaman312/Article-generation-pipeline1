@@ -2072,7 +2072,7 @@ def check_cta_quality_gates(
     client_id: str = "",
     cta_href: str | None = None,
 ) -> list[GateIssue]:
-    """WARN (optionally blocking) when CTAs are identical or buttons are generic."""
+    """CTA count/position/href/generic findings (blocking when marked)."""
     from . import cta_policy
     from .context_extractor import resolve_cta_href
 
@@ -2214,14 +2214,32 @@ def enforce_article_gates(
     """Evaluate hard gates and apply local repairs; flag leftovers for review.
 
     Mechanical fixes (glossary, numbers, URLs, transitions) run in code. FAQ
-    answers and one overweight section may get one targeted LLM pass. The full
-    article is never rewritten. Remaining issues are flagged unless STRICT is on.
+    answers and one overweight section may get a targeted LLM pass (capped by
+    MAX_REPAIR_PASSES_PER_GATE / MAX_REPAIR_CALLS_PER_RUN). The full article is
+    never rewritten. Remaining issues are flagged unless STRICT is on.
     """
     from . import artifacts
     from . import config
+    from . import cost_tracking
 
     if not getattr(config, "HARD_GATES_ENABLED", True):
         return article_md
+
+    # Prefer deterministic fixes; disable LLM repairs when the run budget is spent.
+    if allow_llm_repair and cost_tracking.repairs_remaining(client_id, run_id) <= 0:
+        allow_llm_repair = False
+        cost_tracking.note_budget_skip(
+            client_id,
+            run_id,
+            what="hard_gates LLM repairs skipped (MAX_REPAIR_CALLS_PER_RUN)",
+        )
+    if allow_llm_repair and not cost_tracking.cost_remaining_ok(client_id, run_id):
+        allow_llm_repair = False
+        cost_tracking.note_budget_skip(
+            client_id,
+            run_id,
+            what="hard_gates LLM repairs skipped (MAX_COST_PER_ARTICLE)",
+        )
 
     manifest = artifacts.read_run_manifest(client_id, run_id) or {}
     manual = manifest.get("manual_inputs")

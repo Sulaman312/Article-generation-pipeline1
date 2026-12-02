@@ -845,9 +845,12 @@ def cta_format_guidelines_notice(
     )
     return (
         "\n\n=== CTA PLACEMENT CHECKLIST ===\n"
-        "2–3 inline CTAs at H2 section breaks; each CTA: bold heading, description, "
+        "Exactly **one** CTA at the end of the body, immediately before the FAQ "
+        "(or end of body if no FAQ). None in the opening, mid-article, or after the FAQ. "
+        "CTA: outcome headline, what happens after the click, specific button verb + "
         f"markdown link on separate lines. Use this project CTA URL exactly: `{href}` "
         "(from workspace CTA guidelines / live site + `/contact`). "
+        "Put a sourced proof sentence in the paragraph right before the CTA. "
         "Never use `/demo`, `/request-demo`, or a different client's demo slug. "
         f"{html_line}"
         "Violations are auto-checked after generation.\n"

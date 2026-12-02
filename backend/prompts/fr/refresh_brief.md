@@ -33,7 +33,7 @@ Règles dures :
 2. **Ne** réécrivez **pas** tout l'article. Ensemble minimal (souvent ≤ 12 edits).
 3. Conservez le H1 et les H2 de ranking sauf justification explicite.
 4. N'inventez jamais faits, sources, statistiques ou études de cas.
-5. Exactement deux CTA (un soft, un direct).
+5. Exactement un CTA (fin de corps, juste avant la FAQ).
 6. `target_text` pour replace/update/fix doit apparaître **une seule fois**.
 7. Tout en français, aucun mot anglais (y compris dans replacement).
 

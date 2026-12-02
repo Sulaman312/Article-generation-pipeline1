@@ -98,13 +98,56 @@ def get_client_settings(client_id: str):
     if not base.is_dir():
         return jsonify(detail="client not found"), 404
     meta = artifacts.read_workspace_meta(client_id)
+    from backend import cost_tracking
+    from backend import research_cache
+
+    optional_costs = cost_tracking.estimate_run_cost(
+        word_count=2000, include_optional=True
+    ).get("optional") or []
     return jsonify(
         id=client_id,
         display_name=artifacts.workspace_display_name(client_id),
         live_url_base=str(meta.get("live_url_base") or "").strip(),
         cms=content_to_cms.public_cms_settings(client_id),
         trust=structured_data.public_trust_settings(client_id),
+        cost_settings={
+            "max_cost_per_article": getattr(config, "MAX_COST_PER_ARTICLE", 0) or 0,
+            "max_repair_calls_per_run": getattr(config, "MAX_REPAIR_CALLS_PER_RUN", 8),
+            "reuse_research_days": getattr(config, "REUSE_RESEARCH_DAYS", 7),
+            "skip_unchanged_steps": bool(getattr(config, "SKIP_UNCHANGED_STEPS", True)),
+            "editor_review_enabled": bool(getattr(config, "EDITOR_REVIEW_ENABLED", False)),
+            "extra_verification_enabled": bool(
+                getattr(config, "EXTRA_VERIFICATION_ENABLED", False)
+            ),
+            "step_models": dict(getattr(config, "STEP_MODELS", {}) or {}),
+            "cheaper_models": cost_tracking.cheaper_step_models_doc(),
+            "optional_feature_costs": optional_costs,
+            "research_cache_entries": len(research_cache.list_cache_entries()),
+        },
     )
+
+
+@api_bp.get("/research-cache")
+def list_research_cache():
+    from backend import research_cache
+
+    return jsonify(entries=research_cache.list_cache_entries())
+
+
+@api_bp.delete("/research-cache")
+def clear_research_cache():
+    """Invalidate research cache. Body: {all: true} or {key: \"...\"}."""
+    from backend import research_cache
+
+    body = request.get_json(silent=True) or {}
+    if body.get("all"):
+        n = research_cache.invalidate_research_cache(all_entries=True)
+        return jsonify(removed=n, all=True)
+    key = str(body.get("key") or "").strip()
+    if not key:
+        return jsonify(detail="Provide key or all=true"), 400
+    n = research_cache.invalidate_research_cache(key=key)
+    return jsonify(removed=n, key=key)
 
 
 @api_bp.patch("/clients/<client_id>")

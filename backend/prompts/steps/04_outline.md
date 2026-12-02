@@ -71,7 +71,7 @@ what emotion or next-step clarity the reader leaves with,
 and how the final sentence sets up the CTA naturally.
 The draft's final H2 must be a unique topical heading — never "Conclusion", "Final thoughts", or "In summary".]
 
-CTA NOTE: [exact placement at H2 transitions + type (soft/direct) — plan exactly 2 CTAs: one between sections, one at the end, none in the opening]
+CTA NOTE: [exactly 1 CTA at end of body immediately before FAQ (or end if no FAQ); none in opening/mid/after-FAQ. Name the offer (outcome or optional lead magnet), the proof sentence that precedes it, and the specific button verb]
 INTERNAL LINK NOTE: [**First:** plan a mid-sentence placement for every URL/path from the
   article-form Internal Links field — `[short anchor](exact href)`. Name the H2 for each.
   **Then** (optional extra) ATP supporting cluster placeholders:

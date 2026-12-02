@@ -1,11 +1,15 @@
-"""Soft vs direct CTA copy resolution and quality checks.
+"""CTA copy resolution and quality checks.
 
-Copy precedence when a slot must be filled:
-1. ``lead_gen.md`` (workspace) when filled
-2. Intent playbook soft/direct offers
-3. Assignment brief ``CTA PLACEMENT`` block
-4. ``cta_guidelines.md`` recommended phrases / examples
-5. Hardcoded language fallbacks (soft and direct must differ)
+Single-CTA mode (``CTA_COUNT=1``, default) uses one end-of-body CTA. Copy
+precedence for that primary CTA:
+1. Assignment brief ``CTA PLACEMENT`` block
+2. Intent playbook offer
+3. ``lead_gen.md`` (workspace) when filled
+4. ``cta_guidelines.md`` examples
+5. Hardcoded language fallback
+
+Two-CTA mode (``CTA_COUNT=2``) keeps soft (mid) + direct (end) with
+lead_gen → playbook → brief → guidelines → hardcoded per slot.
 
 Detection of model-written CTAs lives in ``cta_html`` (href variants).
 """
@@ -505,6 +509,179 @@ def is_generic_button(label: str) -> bool:
     return _norm_text(label) in _GENERIC_BUTTONS
 
 
+def configured_cta_count() -> int:
+    from . import config
+
+    try:
+        n = int(getattr(config, "CTA_COUNT", 1) or 1)
+    except (TypeError, ValueError):
+        n = 1
+    return 2 if n >= 2 else 1
+
+
+def primary_cta_copy(plan: CtaFillPlan) -> CtaCopy:
+    """Single-CTA mode uses the direct (outcome) offer as the primary block."""
+    return plan.direct if plan.direct else plan.soft
+
+
+def resolve_primary_cta_copy(
+    *,
+    client_id: str = "",
+    run_id: str = "",
+    lang: str = "en",
+    brief_text: str = "",
+    intent: str | None = None,
+    cta_guidelines_text: str = "",
+) -> tuple[CtaCopy, CtaFillPlan]:
+    """Brief → playbook → lead_gen → guidelines → hardcoded for the single CTA."""
+    lang_key = "fr" if (lang or "").lower().startswith("fr") else "en"
+    sources: dict[str, str] = {}
+    soft: CtaCopy | None = None
+    direct: CtaCopy | None = None
+
+    if not brief_text and client_id and run_id:
+        try:
+            from . import artifacts
+
+            brief_text = artifacts.load_artifact(client_id, run_id, "assignment_brief")
+        except Exception:
+            brief_text = ""
+    b_soft, b_direct = parse_brief_cta_copies(brief_text, lang=lang_key)
+    if b_direct:
+        direct = b_direct
+        sources["direct"] = "brief"
+    if b_soft:
+        soft = b_soft
+        sources["soft"] = "brief"
+
+    if soft is None or direct is None:
+        try:
+            from . import playbooks
+
+            resolved_intent = intent
+            if client_id and run_id and not resolved_intent:
+                from . import artifacts
+
+                manifest = artifacts.read_run_manifest(client_id, run_id) or {}
+                resolved_intent = playbooks.intent_from_manifest(manifest)
+            pb = playbooks.get_playbook(resolved_intent)
+            if soft is None and pb.cta_plan.soft_offer:
+                soft = copy_from_offer(
+                    pb.cta_plan.soft_offer, kind="soft", lang=lang_key
+                )
+                sources["soft"] = "playbook"
+            if direct is None and pb.cta_plan.direct_offer:
+                direct = copy_from_offer(
+                    pb.cta_plan.direct_offer, kind="direct", lang=lang_key
+                )
+                sources["direct"] = "playbook"
+        except Exception:
+            logger.exception("primary CTA playbook resolve failed")
+
+    lead_text = read_lead_gen_md(client_id) if client_id else ""
+    lead_empty = _is_placeholder_text(lead_text)
+    if not lead_empty and (soft is None or direct is None):
+        lg_s, lg_d = parse_lead_gen_copy(lead_text)
+        if soft is None and lg_s:
+            soft = lg_s
+            sources["soft"] = "lead_gen.md"
+        if direct is None and lg_d:
+            direct = lg_d
+            sources["direct"] = "lead_gen.md"
+
+    if not cta_guidelines_text and client_id:
+        try:
+            from . import artifacts
+
+            cta_guidelines_text = (
+                artifacts.read_context_file(client_id, "cta_guidelines.md") or ""
+            )
+        except Exception:
+            cta_guidelines_text = ""
+    if soft is None or direct is None:
+        g_soft, g_direct = parse_guidelines_examples(
+            cta_guidelines_text, lang=lang_key
+        )
+        if soft is None and g_soft:
+            soft = g_soft
+            sources["soft"] = "cta_guidelines.md"
+        if direct is None and g_direct:
+            direct = g_direct
+            sources["direct"] = "cta_guidelines.md"
+
+    used_hardcoded = False
+    hard = _HARDCODED[lang_key]
+    if soft is None:
+        soft = hard["soft"]
+        sources["soft"] = "hardcoded"
+        used_hardcoded = True
+    if direct is None:
+        direct = hard["direct"]
+        sources["direct"] = "hardcoded"
+        used_hardcoded = True
+
+    plan = CtaFillPlan(
+        soft=soft,
+        direct=direct,
+        lead_gen_empty=lead_empty,
+        used_hardcoded_fallback=used_hardcoded,
+        sources=sources,
+    )
+    # Prefer brief-sourced offer; soft (lead magnet) is a valid single CTA.
+    if sources.get("direct") == "brief":
+        return direct, plan
+    if sources.get("soft") == "brief":
+        return soft, plan
+    if sources.get("direct") in {"playbook", "lead_gen.md", "cta_guidelines.md"}:
+        return direct, plan
+    if sources.get("soft") in {"playbook", "lead_gen.md", "cta_guidelines.md"}:
+        return soft, plan
+    return primary_cta_copy(plan), plan
+
+
+def _tokens(text: str) -> set[str]:
+    return {
+        t
+        for t in re.findall(r"[a-z0-9àâäéèêëïîôùûüçœæ]{3,}", (text or "").lower())
+        if t
+        not in {
+            "the",
+            "and",
+            "for",
+            "with",
+            "your",
+            "you",
+            "our",
+            "des",
+            "les",
+            "une",
+            "pour",
+            "dans",
+        }
+    }
+
+
+def cta_shares_topic_keyword(
+    cta: Any,
+    *,
+    title: str = "",
+    primary_keyword: str = "",
+    offer_text: str = "",
+) -> bool:
+    """True when CTA headline/body/button share a token with title/keyword/offer."""
+    cta_text = " ".join(
+        [
+            getattr(cta, "headline", "") or "",
+            getattr(cta, "body", "") or "",
+            getattr(cta, "button", "") or "",
+        ]
+    )
+    pool = _tokens(f"{title} {primary_keyword} {offer_text}")
+    if not pool:
+        return True  # nothing to check against
+    return bool(_tokens(cta_text) & pool)
+
+
 def check_cta_quality(
     article: str,
     *,
@@ -512,58 +689,134 @@ def check_cta_quality(
     client_id: str = "",
     required_button: str | None = None,
     strict: bool | None = None,
+    title: str = "",
+    primary_keyword: str = "",
+    offer_text: str = "",
 ) -> list[dict[str, Any]]:
-    """Return advisory/warn findings for identical or generic CTAs.
+    """Return findings for count/position/generic/topic/href issues.
 
     Each finding: ``{code, message, severity, blocking}``.
     """
     from . import config
     from . import cta_html
+    from . import cta_link
 
     if strict is None:
         strict = bool(getattr(config, "CTA_QUALITY_STRICT", False))
+    count = configured_cta_count()
     findings: list[dict[str, Any]] = []
     found = cta_html.find_markdown_ctas(article, cta_href=cta_href)
-    if len(found) >= 2:
-        a, b = found[0], found[1]
-        if (
-            _norm_text(a.headline) == _norm_text(b.headline)
-            and _norm_text(a.body) == _norm_text(b.body)
-            and _norm_text(a.button) == _norm_text(b.button)
-        ):
+
+    if count == 1:
+        if len(found) != 1:
             findings.append(
                 {
-                    "code": "cta_identical",
-                    "message": "The two CTAs are identical (headline, body, and button). "
-                    "Soft and direct offers must differ.",
-                    "severity": "warn",
-                    "blocking": bool(strict),
+                    "code": "cta_count",
+                    "message": f"Article must have exactly 1 CTA before the FAQ "
+                    f"(found {len(found)}).",
+                    "severity": "error",
+                    "blocking": True,
                 }
             )
+        elif found:
+            faq = re.search(
+                r"(?im)^##\s+(frequently asked|questions\s+fr[ée]quentes).*$",
+                article or "",
+            )
+            c = found[0]
+            if faq and not (c.end <= faq.start()):
+                findings.append(
+                    {
+                        "code": "cta_position",
+                        "message": "The CTA must sit at the end of the body, "
+                        "immediately before the FAQ section.",
+                        "severity": "error",
+                        "blocking": True,
+                    }
+                )
+            first_content = None
+            for m in re.finditer(r"(?m)^##\s+\S.*$", article or ""):
+                if not re.match(
+                    r"(?i)^##\s+(key\s+takeaways?|à\s+retenir)",
+                    m.group(0).strip(),
+                ):
+                    first_content = m.start()
+                    break
+            if first_content is not None and c.start < first_content:
+                findings.append(
+                    {
+                        "code": "cta_opening",
+                        "message": "CTA must not appear in the opening (before the first content H2).",
+                        "severity": "error",
+                        "blocking": True,
+                    }
+                )
+    else:
+        if len(found) >= 2:
+            a, b = found[0], found[1]
+            if (
+                _norm_text(a.headline) == _norm_text(b.headline)
+                and _norm_text(a.body) == _norm_text(b.body)
+                and _norm_text(a.button) == _norm_text(b.button)
+            ):
+                findings.append(
+                    {
+                        "code": "cta_identical",
+                        "message": "The two CTAs are identical (headline, body, and button). "
+                        "Soft and direct offers must differ.",
+                        "severity": "warn",
+                        "blocking": bool(strict),
+                    }
+                )
+
+    href_ok, href_reason = cta_link.validate_cta_href(cta_href)
+    if not href_ok:
+        findings.append(
+            {
+                "code": "cta_href_invalid",
+                "message": href_reason,
+                "severity": "error",
+                "blocking": True,
+            }
+        )
 
     req = required_button
     if req is None and client_id:
         req = workspace_required_button_label(client_id)
 
     for c in found:
-        if not is_generic_button(c.button):
-            continue
-        allowed = False
-        if req and _norm_text(req) == _norm_text(c.button):
-            # Workspace requires this label — only OK if headline+body are specific.
-            specific = (
-                len(c.headline.split()) >= 4
-                and len(c.body.split()) >= 8
-                and not is_generic_button(c.headline)
-            )
-            allowed = specific
-        if not allowed:
+        if is_generic_button(c.button):
+            allowed = False
+            if req and _norm_text(req) == _norm_text(c.button):
+                specific = (
+                    len(c.headline.split()) >= 4
+                    and len(c.body.split()) >= 8
+                    and not is_generic_button(c.headline)
+                )
+                allowed = specific
+            if not allowed:
+                findings.append(
+                    {
+                        "code": "cta_generic_button",
+                        "message": f"CTA button text is generic ({c.button!r}). "
+                        "Use a specific verb (e.g. Get the checklist, Book a call) "
+                        "unless the workspace requires this label and the "
+                        "headline/body are specific.",
+                        "severity": "warn",
+                        "blocking": bool(strict),
+                    }
+                )
+        if not cta_shares_topic_keyword(
+            c,
+            title=title,
+            primary_keyword=primary_keyword,
+            offer_text=offer_text,
+        ):
             findings.append(
                 {
-                    "code": "cta_generic_button",
-                    "message": f'CTA button text is generic ({c.button!r}). '
-                    "Use a specific soft/direct label unless the workspace requires "
-                    "this label and the headline/body are specific.",
+                    "code": "cta_off_topic",
+                    "message": "CTA copy does not share a keyword with the article "
+                    "title, primary keyword, or brief offer.",
                     "severity": "warn",
                     "blocking": bool(strict),
                 }
@@ -584,7 +837,9 @@ __all__ = [
     "CtaCopy",
     "CtaFillPlan",
     "check_cta_quality",
+    "configured_cta_count",
     "copy_from_offer",
+    "cta_shares_topic_keyword",
     "is_generic_button",
     "lead_gen_fallback_note",
     "lead_gen_is_empty",
@@ -592,7 +847,9 @@ __all__ = [
     "parse_brief_cta_copies",
     "parse_guidelines_examples",
     "parse_lead_gen_copy",
+    "primary_cta_copy",
     "read_lead_gen_md",
     "resolve_cta_fill_plan",
+    "resolve_primary_cta_copy",
     "workspace_required_button_label",
 ]

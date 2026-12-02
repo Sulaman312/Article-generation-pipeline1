@@ -487,6 +487,37 @@ def run_content_to_cms(
     # Prefer the resolved body for the rest of the send (paths/URLs substituted).
     raw_body = resolved_body
 
+    # CTA landing URL: HTTP failures block publish (network errors stay WARN).
+    if getattr(config, "CTA_LINK_CHECK_ENABLED", True) and not getattr(
+        config, "CMS_ALLOW_BROKEN_CTA_HREF", False
+    ):
+        from . import cta_html
+        from . import cta_link
+        from .context_extractor import resolve_cta_href
+
+        try:
+            preferred = resolve_cta_href(client_id)
+        except Exception:
+            preferred = None
+        ctas = cta_html.find_markdown_ctas(raw_body, cta_href=preferred)
+        hrefs: list[str] = []
+        if ctas:
+            hrefs = [c.href for c in ctas if (c.href or "").strip()]
+        elif preferred:
+            hrefs = [preferred]
+        site_base = ""
+        try:
+            from .context_extractor import extract_for_step_7
+
+            site_base = (extract_for_step_7(client_id).get("website") or "").strip()
+        except Exception:
+            site_base = ""
+        for href in hrefs:
+            status = cta_link.check_cta_href_reachable(href, site_base=site_base)
+            if status.ok or status.network_error:
+                continue
+            raise cta_link.BrokenCtaHrefError(status)
+
     publish_check.ensure_publishable(
         client_id=client_id,
         run_id=run_id,

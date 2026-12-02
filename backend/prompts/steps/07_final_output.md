@@ -27,15 +27,16 @@ TASK 1 — CTA PLACEMENT
   Follow **WRITING FORMAT GUIDELINES** (CTAs section) in your system prompt.
   If CTA Guidelines provided: follow them exactly.
   If placeholder — apply these defaults:
-    - Place **exactly 2** CTA blocks, never more: one between two H2 sections (not before the first
-      content section) and one at the end (after the last content section, before the FAQ).
-      Never put a CTA in the opening (takeaways, hero image, intro) or mid-paragraph.
-    - Each CTA uses **three separate lines** (preserve spacing; do not collapse into one paragraph):
-      1. **Bold heading** (product or action line)
-      2. One-to-two-sentence description
-      3. Markdown link with button label pointing at the **Required CTA markdown href**
+    - Place **exactly 1** CTA block at the end of the body, immediately before the FAQ
+      (or at the end of the body if there is no FAQ). Never put a CTA in the opening
+      (takeaways, hero image, intro), mid-article, mid-paragraph, or after the FAQ.
+    - Put a sourced proof sentence in the paragraph right before the CTA (never invent one).
+    - The CTA uses **three separate lines** (preserve spacing; do not collapse into one paragraph):
+      1. **Bold outcome headline**
+      2. One line saying what happens after the click
+      3. Markdown link with a **specific** button verb pointing at the **Required CTA markdown href**
          from the INTERNAL LINKING GUIDE (workspace artifacts). Example shape:
-         `[Contactez-nous](https://example.com/contact)` or `[Get in touch](/contact)`.
+         `[Obtenir la checklist](https://example.com/contact)` or `[Book a call](/contact)`.
     - Prefer CTA Guidelines wording/tone; the href must be the project live URL + `/contact`
       (or the explicit CTA URL from `cta_guidelines.md`). Never use `/demo`, `/request-demo`,
       or another client's demo slug such as `/book-a-demo/` unless that exact path is the

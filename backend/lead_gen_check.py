@@ -147,13 +147,25 @@ def check_article(
             )
 
     if "soft_cta_offer" in rules or "direct_cta_offer" in rules:
+        from . import cta_policy
+
+        expect = cta_policy.configured_cta_count()
         cta_n = _cta_count_estimate(body)
-        if cta_n < 2:
-            add(
-                "cta_offers",
-                f"Playbook CTA plan expects soft ({pb.cta_plan.soft_offer}) and "
-                f"direct ({pb.cta_plan.direct_offer}) offers; estimated CTA blocks={cta_n}.",
-            )
+        if cta_n < expect:
+            if expect == 1:
+                add(
+                    "cta_offers",
+                    "Playbook CTA plan expects one end-of-body CTA before the FAQ "
+                    f"(offer: {pb.cta_plan.direct_offer} / optional lead magnet: "
+                    f"{pb.cta_plan.soft_offer}); estimated CTA blocks={cta_n}.",
+                )
+            else:
+                add(
+                    "cta_offers",
+                    f"Playbook CTA plan expects soft ({pb.cta_plan.soft_offer}) and "
+                    f"direct ({pb.cta_plan.direct_offer}) offers; "
+                    f"estimated CTA blocks={cta_n}.",
+                )
 
     # Original-value check (always on; severity warn). Never blocks the run.
     assets = (original_assets_text or "").strip()
@@ -220,7 +232,10 @@ def check_article(
     # Layout-benchmark advisories when aggregate JSON exists.
     if isinstance(bench_json, dict) and (bench_json.get("pages_measured") or 0) > 0:
         try:
-            body_words = len(re.findall(r"\b\w+\b", body or ""))
+            # Same body-only counter as hard gates / draft (FAQ + JSON-LD + HTML shells excluded).
+            from . import editorial_input
+
+            body_words = editorial_input.count_article_words(body)
             median_words = bench_json.get("median_words")
             if isinstance(median_words, int) and median_words > 0 and body_words > 0:
                 lo = int(median_words * 0.6)
@@ -229,7 +244,7 @@ def check_article(
                     add(
                         "layout_word_count",
                         f"Article ~{body_words} words vs competitor median_words={median_words} "
-                        f"(soft band {lo}–{hi}).",
+                        f"(soft band {lo}–{hi}; body only, FAQ excluded).",
                         severity="advisory",
                     )
             median_ctas = bench_json.get("median_ctas")

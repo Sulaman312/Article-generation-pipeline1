@@ -39,40 +39,45 @@ Done.
 
 
 class EnsureMinCtasTests(unittest.TestCase):
-    def test_inserts_two_ctas_when_model_wrote_none(self):
+    def test_inserts_one_cta_when_model_wrote_none(self):
         out, n = fo.ensure_min_ctas(ARTICLE, cta_href=HREF, lang="fr")
-        self.assertEqual(n, 2)
-        self.assertEqual(out.count(f"]({HREF})"), 2)
-        self.assertIn("checklist", out.lower())
-        # Soft and direct must not be identical.
+        self.assertEqual(n, 1)
         from backend import cta_html
 
         found = cta_html.find_markdown_ctas(out, cta_href=HREF)
-        self.assertEqual(len(found), 2)
-        self.assertNotEqual(found[0].headline, found[1].headline)
-        # Never placed in or after FAQ / conclusion.
-        self.assertLess(out.rfind(f"]({HREF})"), out.index("## Questions fréquentes"))
+        self.assertEqual(len(found), 1)
+        self.assertLess(found[0].start, out.index("## Questions fréquentes"))
+        self.assertIn("utm_source=blog", found[0].href)
+        self.assertIn("utm_medium=cta", found[0].href)
 
-    def test_noop_when_enough_ctas_exist(self):
+    def test_noop_when_one_cta_already_before_faq(self):
         art = ARTICLE.replace(
-            "## Third section",
-            f"**Need help?**\n\nWe can help you today.\n\n[Talk to us]({HREF})\n\n## Third section",
-        ).replace(
-            "## Fourth section",
-            f"**Ready?**\n\nReach out to the team.\n\n[Contact us]({HREF})\n\n## Fourth section",
+            "## Questions fréquentes",
+            f"**Need a meal-plan checklist?**\n\n"
+            f"Get a short checklist so your team can batch cook this week.\n\n"
+            f"[Get the checklist]({HREF})\n\n## Questions fréquentes",
         )
         out, n = fo.ensure_min_ctas(art, cta_href=HREF)
         self.assertEqual(n, 0)
-        self.assertEqual(out, art)
+        from backend import cta_html
 
-    def test_tops_up_when_only_one_exists(self):
-        art = ARTICLE.replace(
-            "## Third section",
-            f"**Need help?**\n\nWe can help you today.\n\n[Talk to us]({HREF})\n\n## Third section",
-        )
-        out, n = fo.ensure_min_ctas(art, cta_href=HREF)
+        self.assertEqual(len(cta_html.find_markdown_ctas(out, cta_href=HREF)), 1)
+
+    def test_tops_up_when_zero_exist(self):
+        out, n = fo.ensure_min_ctas(ARTICLE, cta_href=HREF)
         self.assertEqual(n, 1)
+        self.assertEqual(fo.count_cta_blocks(out, HREF), 1)
+
+    def test_cta_count_two_restores_pair(self):
+        with mock.patch("backend.config.CTA_COUNT", 2), mock.patch(
+            "backend.cta_policy.configured_cta_count", return_value=2
+        ):
+            out, n = fo.ensure_min_ctas(
+                ARTICLE, cta_href=HREF, lang="fr", min_ctas=2, max_ctas=2
+            )
+        self.assertEqual(n, 2)
         self.assertEqual(fo.count_cta_blocks(out, HREF), 2)
+        self.assertLess(out.rfind("]("), out.index("## Questions fréquentes"))
 
 
 class ClusterTitleTests(unittest.TestCase):
@@ -110,7 +115,6 @@ class FaqInjectTests(unittest.TestCase):
         self.assertIn("## Frequently Asked Questions", out)
         self.assertIn("How do I start?", out)
         self.assertIn("Paragraph one is long enough", out)
-        # The model was not asked to return the full article.
         user = mocked.call_args.args[1] if mocked.call_args.args else mocked.call_args.kwargs.get("user")
         if user is None:
             user = mocked.call_args[0][1]

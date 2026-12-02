@@ -437,9 +437,13 @@ def run_refresh_final_output(client_id: str, run_id: str, previous_artifact: str
                 client_id=client_id,
                 run_id=run_id,
             )
+            from . import editorial_input
+
             report = {
                 "kind": "advisory",
                 "intent": intent,
+                "language": editorial_input.article_language_from_manual(manual),
+                "body_words": editorial_input.count_article_words(output),
                 "issues": [f.to_dict() for f in findings],
             }
             try:

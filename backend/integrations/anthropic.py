@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Sequence, TYPE_CHECKING
@@ -156,10 +157,23 @@ def _persist_cache_usage(record: dict[str, Any], session_id: str | None) -> None
         logger.debug("could not persist cache usage to %s", path, exc_info=True)
 
 
-def _log_cache_usage(step_label: str, usage: Any, *, session_id: str | None = None) -> None:
+def _usage_output_tokens(usage: Any) -> int | None:
+    return _usage_attr(usage, "output_tokens", "completion_tokens")
+
+
+def _log_cache_usage(
+    step_label: str,
+    usage: Any,
+    *,
+    session_id: str | None = None,
+    model: str | None = None,
+    kind: str = "step",
+    input_chars: int = 0,
+) -> None:
     global LAST_CACHE_USAGE
     cache_read, cache_write, input_tokens = _usage_cache_fields(usage)
-    if cache_read is None and cache_write is None and input_tokens is None:
+    output_tokens = _usage_output_tokens(usage)
+    if cache_read is None and cache_write is None and input_tokens is None and output_tokens is None:
         LAST_CACHE_USAGE = {
             "step": step_label,
             "session_id": session_id or "",
@@ -184,21 +198,66 @@ def _log_cache_usage(step_label: str, usage: Any, *, session_id: str | None = No
         "cache_read": cache_read,
         "cache_write": cache_write,
         "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
         "hit_rate": hit_rate,
         "hit": working,
         "warming": warming,
+        "model": model or config.CLAUDE_MODEL,
     }
     logger.info(
-        "%s: prompt_cache read=%s write=%s input=%s hit_rate=%s%% %s session=%s",
+        "%s: prompt_cache read=%s write=%s input=%s output=%s hit_rate=%s%% %s session=%s",
         step_label,
         cache_read if cache_read is not None else "?",
         cache_write if cache_write is not None else "?",
         input_tokens if input_tokens is not None else "?",
+        output_tokens if output_tokens is not None else "?",
         hit_rate if hit_rate is not None else "?",
         "HIT" if working else ("WARM" if warming else "MISS"),
         session_id or "-",
     )
     _persist_cache_usage(LAST_CACHE_USAGE, session_id)
+    try:
+        from .. import cost_tracking
+
+        cost_tracking.record_call(
+            provider="claude",
+            model=model or config.CLAUDE_MODEL,
+            kind=kind,
+            step=_step_name_from_label(step_label),
+            input_tokens=int(input_tokens or 0),
+            output_tokens=int(output_tokens or 0),
+            cached_input_tokens=int(cache_read or 0),
+            cache_write_tokens=int(cache_write or 0),
+            input_chars=input_chars,
+        )
+    except Exception:
+        logger.debug("cost_tracking.record_call failed", exc_info=True)
+
+
+def _step_name_from_label(step_label: str) -> str:
+    """Best-effort map 'Draft (draft)' / 'pipeline step' → step id."""
+    text = (step_label or "").strip()
+    m = re.search(r"\(([a-z0-9_]+)\)\s*$", text)
+    if m:
+        return m.group(1)
+    low = text.lower().replace(" ", "_")
+    for name in (
+        "topic_card",
+        "research_audit",
+        "assignment_brief",
+        "outline",
+        "draft",
+        "fact_check",
+        "meta_seo",
+        "final_output",
+        "research",
+        "supporting_posts",
+    ):
+        if name in low:
+            return name
+    if "repair" in low or "trim" in low or "gate" in low:
+        return "repair"
+    return text[:64] or "unknown"
 
 
 def _is_openrouter() -> bool:
@@ -260,6 +319,9 @@ def _stream_complete(
     stream_kwargs: dict[str, Any],
     step_label: str,
     session_id: str | None = None,
+    model: str | None = None,
+    kind: str = "step",
+    input_chars: int = 0,
 ) -> str:
     client = _get_client()
     parts: list[str] = []
@@ -289,9 +351,32 @@ def _stream_complete(
             step_label,
             getattr(final_message, "usage", None),
             session_id=session_id,
+            model=model,
+            kind=kind,
+            input_chars=input_chars,
         )
     job_control.raise_if_cancelled()
     return raw
+
+
+def _estimate_input_chars(
+    system_msg: str | CachedPrompt,
+    user_msg: str | None,
+) -> int:
+    from .. import prompt_cache as pc
+
+    if isinstance(system_msg, pc.CachedPrompt):
+        n = len(system_msg.system_text or "")
+        for msg in system_msg.messages():
+            content = msg.get("content") if isinstance(msg, dict) else None
+            if isinstance(content, str):
+                n += len(content)
+            elif isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict):
+                        n += len(str(block.get("text") or ""))
+        return n
+    return len(system_msg or "") + len(user_msg or "")
 
 
 def chat_complete(
@@ -302,6 +387,8 @@ def chat_complete(
     max_tokens: int | None = None,
     temperature: float | None = None,
     session_id: str | None = None,
+    model: str | None = None,
+    kind: str | None = None,
 ) -> str:
     """Call Claude with system + user messages; retry once after 3s on failure.
 
@@ -310,11 +397,8 @@ def chat_complete(
     Pass a ``CachedPrompt`` as ``system_msg`` (and omit ``user_msg``) to enable
     Anthropic/OpenRouter prompt caching with a stable prefix + breakpoint.
     """
+    from .. import cost_tracking
     from .. import prompt_cache as pc
-
-    model = config.CLAUDE_MODEL
-    max_tok = max_tokens if max_tokens is not None else config.MAX_TOKENS
-    temp = temperature if temperature is not None else config.TEMPERATURE
 
     cached: CachedPrompt | None
     if isinstance(system_msg, pc.CachedPrompt):
@@ -326,18 +410,32 @@ def chat_complete(
         if user_msg is None:
             raise TypeError("user_msg is required when system_msg is a string")
 
+    step_id = _step_name_from_label(step_label)
+    resolved_model = (model or "").strip() or cost_tracking.model_for_step(step_id)
+    max_tok = max_tokens if max_tokens is not None else config.MAX_TOKENS
+    temp = temperature if temperature is not None else config.TEMPERATURE
+    call_kind = kind or (
+        "repair"
+        if "repair" in (step_label or "").lower() or "trim" in (step_label or "").lower()
+        else "step"
+    )
+    input_chars = _estimate_input_chars(system_msg, user_msg)
+
+    cost_tracking.assert_can_call(kind=call_kind, label=step_label)
+
     last_exc: Exception | None = None
     max_attempts = max(1, int(getattr(config, "CLAUDE_MAX_ATTEMPTS", 2)))
     for attempt in range(max_attempts):
         job_control.raise_if_cancelled()
+        attempt_kind = "retry" if attempt > 0 else call_kind
         try:
             if cached is not None:
                 stream_kwargs = _stream_kwargs_for_cached(
-                    cached, model=model, max_tok=max_tok, temp=temp
+                    cached, model=resolved_model, max_tok=max_tok, temp=temp
                 )
             else:
                 stream_kwargs = {
-                    "model": model,
+                    "model": resolved_model,
                     "max_tokens": max_tok,
                     "temperature": temp,
                     "system": system_msg,
@@ -349,10 +447,15 @@ def chat_complete(
                 stream_kwargs=stream_kwargs,
                 step_label=step_label,
                 session_id=session_id,
+                model=resolved_model,
+                kind=attempt_kind,
+                input_chars=input_chars,
             )
             if cached is not None and cached.enable_cache:
                 pc.mark_session_warmed(cached.session_id)
             return raw
+        except cost_tracking.BudgetReachedError:
+            raise
         except job_control.JobCancelled:
             raise
         except Exception as e:

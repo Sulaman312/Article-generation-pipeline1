@@ -24,7 +24,7 @@ OUTPUT FORMAT — follow exactly:
 [Bullets: claims that look stale, unverifiable, or contradicted by current research. Mark VERIFY when unsure — never invent replacements.]
 
 ## (d) CTA / proof weaknesses
-[Bullets from the lead-gen advisory and your own scan. Exactly-two-CTA rule still applies.]
+[Bullets from the lead-gen advisory and your own scan. Exactly-one-CTA-before-FAQ rule still applies.]
 
 ## Priority notes
 [3–7 bullets: the highest-leverage, *minimal* fixes. Prefer surgical edits over structural overhaul. Keep H1 and ranking H2s unless clearly harmful.]

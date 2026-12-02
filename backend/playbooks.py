@@ -199,7 +199,7 @@ _PLAYBOOKS: dict[str, Playbook] = {
         ),
         cta_plan=CtaPlan(
             soft_offer="sample output or ROI estimate (only with cited inputs)",
-            direct_offer="demo or quote request (early soft mention allowed; still exactly 2 CTA blocks)",
+            direct_offer="demo or quote request (single end-of-body CTA before FAQ; optional lead magnet)",
         ),
         tone="Direct and outcome-led. Lead with results the reader can verify.",
         checks=PlaybookChecks(
@@ -301,7 +301,9 @@ def format_playbook_block(playbook: Playbook | None = None, *, intent: str | Non
         f"=== PLAYBOOK (intent={pb.intent}) ===",
         "Follow this playbook for structure, research focus, tone, and CTA offers.",
         "Do not invent facts, statistics, case studies, or sources. If proof is missing, say so.",
-        "Hard rule unchanged: exactly 2 CTA blocks in the article; none in the opening.",
+        "Hard rule: exactly 1 CTA at the end of the body, immediately before the FAQ "
+        "(none in the opening, mid-article, or after the FAQ). Set CTA_COUNT=2 only to "
+        "restore the legacy soft+direct pair.",
         "",
         "SECTION PLAN (ordered):",
     ]
@@ -314,9 +316,13 @@ def format_playbook_block(playbook: Playbook | None = None, *, intent: str | Non
     for q in pb.research_questions:
         lines.append(f"- {q}")
     lines.append("")
-    lines.append("CTA PLAN (exactly 2 CTAs; none in the opening):")
-    lines.append(f"- CTA 1 (soft): {pb.cta_plan.soft_offer}")
-    lines.append(f"- CTA 2 (direct): {pb.cta_plan.direct_offer}")
+    lines.append(
+        "CTA PLAN (exactly 1 CTA before the FAQ; lead magnet optional as that single offer):"
+    )
+    lines.append(f"- Primary offer: {pb.cta_plan.direct_offer}")
+    lines.append(
+        f"- Optional lead-magnet framing (same single CTA): {pb.cta_plan.soft_offer}"
+    )
     lines.append("")
     lines.append(f"TONE: {pb.tone}")
     lines.append(

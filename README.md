@@ -178,7 +178,7 @@ medians.
 Each article run has a required **Intent** field that selects a playbook without
 forking the pipeline:
 
-| Intent | Structure focus | CTA plan (still exactly 2 CTAs) |
+| Intent | Structure focus | CTA plan (default: 1 CTA before FAQ) |
 |--------|-----------------|----------------------------------|
 | `informational` (default) | Definition, how it works, examples, FAQ | Soft: checklist/template · Direct: newsletter or demo |
 | `commercial` | Comparison table, selection criteria, use cases, FAQ | Soft: comparison sheet / sample · Direct: demo |
@@ -192,17 +192,40 @@ change the intent.
 
 Advisory `lead_gen_check` findings are written to `lead_gen_check.json` at
 `final_output` (UI also reads `lead_gen_check.quality.json`) and never block the
-run. The hard 2-CTA gate is unchanged (exactly two CTAs, none in the opening).
+run. Default **`CTA_COUNT=1`**: exactly one CTA at the end of the body,
+immediately before the FAQ (none in the opening, mid-article, or after FAQ).
+Set `CTA_COUNT=2` to restore soft (mid) + direct (end).
 
-When a CTA slot is missing, `ensure_min_ctas` fills **distinct** soft vs direct
-copy from `lead_gen.md` → playbook → brief CTA PLACEMENT → `cta_guidelines.md`
-→ hardcoded fallbacks (EN/FR). Model-written CTAs that already use the workspace
-href (relative/absolute, trailing slash, query string) are kept. Identical CTAs
-or generic button labels emit a WARN (`CTA_QUALITY_STRICT=1` to block). Empty
-`lead_gen.md` is noted in the brief EDITOR NOTES and the final CTA quality report.
+When the CTA slot is missing, `ensure_min_ctas` fills copy from brief CTA
+PLACEMENT → playbook → `lead_gen.md` → `cta_guidelines.md` → hardcoded
+fallbacks (EN/FR), adds UTM params, and places a sourced proof sentence before
+the CTA when research/proof library has one. Empty or placeholder hrefs fail;
+link-check failures are WARN at final_output and BLOCK at Content to CMS
+(unless `CMS_ALLOW_BROKEN_CTA_HREF=1`; network errors stay WARN). Generic button
+labels emit a WARN (`CTA_QUALITY_STRICT=1` to block).
 
 Settings: `PLAYBOOKS_ENABLED`, `DEFAULT_ARTICLE_INTENT`, `LEAD_GEN_CHECK_ENABLED`,
-`CTA_QUALITY_STRICT`, `LAYOUT_RESEARCH_ENABLED` (see `.env.example`).
+`CTA_COUNT`, `CTA_UTM_ENABLED`, `CTA_LINK_CHECK_ENABLED`, `CTA_QUALITY_STRICT`,
+`LAYOUT_RESEARCH_ENABLED` (see `.env.example`).
+
+## Cost tracking & budgets
+
+Each run writes `cost.json` under the run folder (also shown as a one-line total
+on the run page; click for per-step breakdown). Prices live only in
+`config.MODEL_PRICES_USD_PER_MTOK`.
+
+| Setting | Default | Role |
+|---|---|---|
+| `MAX_COST_PER_ARTICLE` | `0` (off) | Stop further paid calls when estimated USD is reached; keep best draft; report skips |
+| `MAX_REPAIR_CALLS_PER_RUN` | `8` | Cap LLM repairs (section/FAQ/lede); deterministic fixes still run |
+| `MAX_REPAIR_PASSES_PER_GATE` | `2` | Cap LLM passes per gate code |
+| `STEP_MODELS` | empty | JSON map of step → model for A/B (keep draft strong) |
+| `REUSE_RESEARCH_DAYS` | `7` | Cache SERP/layout by keyword/country/language; invalidate in Edit workspace |
+| `SKIP_UNCHANGED_STEPS` | `1` | Rerun skips steps whose input hash is unchanged |
+
+Dry-run: **Estimate cost** on the run page (`POST …/estimate-cost`). Optional
+features (`EDITOR_REVIEW_ENABLED`, etc.) stay off and show estimated cost in
+workspace settings.
 
 ## Prompt caching (Phase 2)
 

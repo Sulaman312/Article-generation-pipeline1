@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Markdown from "../shared/Markdown";
 import { splitFinalOutput } from "../../utils/parseFinalOutput";
-import { computeTextStats, wordCountBounds } from "../../utils/textStats";
+import {
+  computeTextStats,
+  WORD_COUNT_SCOPE,
+  wordCountBounds,
+} from "../../utils/textStats";
 import FaqJsonLdPanel from "./FaqJsonLdPanel";
 import FinalOutputMetadataPanel from "./FinalOutputMetadataPanel";
 import {
@@ -159,7 +163,10 @@ export default function FinalOutputDocEditor({
       <div className="fod-toolbar" role="toolbar" aria-label="Final output">
         <div className="fod-toolbar-primary">
           <div className="fod-stats-inline" aria-live="polite">
-            <span className={wordOutOfRange ? "fod-stats-warn" : undefined}>
+            <span
+              className={wordOutOfRange ? "fod-stats-warn" : undefined}
+              title={WORD_COUNT_SCOPE}
+            >
               <strong>{stats.words}</strong>w
               {wordTarget ? (
                 <span className="fod-stats-target">

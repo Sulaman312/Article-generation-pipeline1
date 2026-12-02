@@ -47,7 +47,7 @@ class PlaybookLoadingTests(unittest.TestCase):
             self.assertIn(f"=== PLAYBOOK (intent={intent}) ===", block)
             self.assertIn("SECTION PLAN", block)
             self.assertIn("CTA PLAN", block)
-            self.assertIn("exactly 2 CTA", block)
+            self.assertIn("exactly 1 CTA", block)
 
 
 class PlaybookPromptInjectionTests(unittest.TestCase):

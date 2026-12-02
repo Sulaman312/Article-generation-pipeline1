@@ -74,6 +74,10 @@ export default function RunView({
   const [error, setError] = useState(null);
   const [outputEditKey, setOutputEditKey] = useState(0);
   const [clockTick, setClockTick] = useState(0);
+  const [costOpen, setCostOpen] = useState(false);
+  const [costDetail, setCostDetail] = useState(null);
+  const [estimateText, setEstimateText] = useState(null);
+  const [estimateBusy, setEstimateBusy] = useState(false);
   const usesSharedRun = sharedRefreshRun != null;
 
   useEffect(() => {
@@ -289,6 +293,98 @@ export default function RunView({
           >
             {runChromeLabel}
           </p>
+        ) : null}
+        <div className="run-cost-bar" style={{ marginTop: 6, fontSize: 13 }}>
+          <button
+            type="button"
+            className="linkish"
+            onClick={async () => {
+              const next = !costOpen;
+              setCostOpen(next);
+              if (next) {
+                try {
+                  const detail = await api.getRunCost(client, runId);
+                  setCostDetail(detail);
+                } catch (e) {
+                  toast?.(e?.message || String(e), "error");
+                }
+              }
+            }}
+            title="Per-step cost breakdown"
+          >
+            {run?.cost_one_line || "Cost: —"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            style={{ marginLeft: 8 }}
+            disabled={estimateBusy}
+            onClick={async () => {
+              setEstimateBusy(true);
+              try {
+                const est = await api.estimateRunCost(client, runId, {
+                  wordCount: run?.target_word_count,
+                });
+                setEstimateText(est?.one_line || est?.estimated_usd);
+                toast?.(est?.one_line || "Estimate ready", "success");
+              } catch (e) {
+                toast?.(e?.message || String(e), "error");
+              } finally {
+                setEstimateBusy(false);
+              }
+            }}
+          >
+            {estimateBusy ? "Estimating…" : "Estimate cost"}
+          </button>
+          {estimateText ? (
+            <span className="muted" style={{ marginLeft: 8 }}>
+              {estimateText}
+            </span>
+          ) : null}
+          {run?.cost_budget_reached ? (
+            <span className="muted" style={{ marginLeft: 8, color: "#b45309" }}>
+              budget reached
+            </span>
+          ) : null}
+        </div>
+        {costOpen && costDetail ? (
+          <div
+            className="run-cost-detail"
+            style={{
+              marginTop: 8,
+              padding: 10,
+              border: "1px solid var(--border, #ddd)",
+              borderRadius: 6,
+              fontSize: 12,
+              maxHeight: 220,
+              overflow: "auto",
+            }}
+          >
+            <div>
+              Cache hit rate:{" "}
+              {costDetail.totals?.cache_hit_rate_pct != null
+                ? `${costDetail.totals.cache_hit_rate_pct}%`
+                : "—"}
+            </div>
+            <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+              {Object.values(costDetail.steps || {}).map((s) => (
+                <li key={s.step}>
+                  <strong>{s.step}</strong>: ${Number(s.estimated_usd || 0).toFixed(4)}
+                  {` · ${s.calls || 0} calls`}
+                  {s.perplexity_calls
+                    ? ` · ${s.perplexity_calls} perplexity`
+                    : ""}
+                  {s.skipped ? ` · skipped (${s.skip_reason || "unchanged"})` : ""}
+                  {s.oversize ? " · oversize input" : ""}
+                </li>
+              ))}
+            </ul>
+            {(costDetail.budget?.skipped || []).length ? (
+              <div style={{ marginTop: 6 }}>
+                Skipped: {(costDetail.budget.skipped || []).join("; ")}
+              </div>
+            ) : null}
+          </div>
         ) : null}
       </header>
 
@@ -580,13 +676,22 @@ function OutputPanel({
   }
   return (
     <>
-    {["topic_card", "draft"].includes(step.key) && <QualityDiagnostic client={client} runId={runId} stepName={step.key} />}
+    {["topic_card", "draft"].includes(step.key) && (
+      <QualityDiagnostic
+        client={client}
+        runId={runId}
+        stepName={step.key}
+        manualInputs={manualInputs}
+      />
+    )}
     {step.key === "final_output" && (
       <QualityDiagnostic
         client={client}
         runId={runId}
         stepName="lead_gen_check"
         showEmpty={false}
+        manualInputs={manualInputs}
+        targetWordCount={targetWordCount}
       />
     )}
     <ArtifactView

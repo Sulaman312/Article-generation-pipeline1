@@ -76,6 +76,7 @@ def _run_step_job(
     step_name: str,
     previous_artifact: str,
     runner_fn,
+    force: bool = False,
 ) -> None:
     cancel_event = job_control.get_or_create_event(key)
     try:
@@ -83,7 +84,14 @@ def _run_step_job(
             if cancel_event.is_set():
                 return
             try:
-                quality_execution.execute_step(runner_fn, client_id, run_id, step_name, previous_artifact)
+                quality_execution.execute_step(
+                    runner_fn,
+                    client_id,
+                    run_id,
+                    step_name,
+                    previous_artifact,
+                    force=force,
+                )
             except job_control.JobCancelled:
                 _discard_cancelled_artifact(client_id, run_id, step_name)
                 return
@@ -531,6 +539,9 @@ def get_run(client_id: str, run_id: str):
 
         wc = editorial_input.word_count_from_manual(data.get("manual_inputs"))
 
+    from backend import cost_tracking
+
+    cost_doc = cost_tracking.load_cost(client_id, run_id)
     return jsonify(
         run_id=run_id,
         client_id=client_id,
@@ -543,7 +554,56 @@ def get_run(client_id: str, run_id: str):
         logo_file=data.get("logo_file"),
         step_timings=display_timings,
         step_errors=data.get("step_errors") or {},
+        cost_one_line=cost_tracking.one_line_total(cost_doc),
+        cost_total_usd=(cost_doc.get("totals") or {}).get("estimated_usd"),
+        cost_budget_reached=bool((cost_doc.get("budget") or {}).get("budget_reached")),
     )
+
+
+@api_bp.get("/clients/<client_id>/runs/<run_id>/cost")
+def get_run_cost(client_id: str, run_id: str):
+    bad = reject_client(client_id)
+    if bad:
+        return bad
+    bad_run = reject_run_id(run_id)
+    if bad_run:
+        return bad_run
+    from backend import cost_tracking
+
+    doc = cost_tracking.load_cost(client_id, run_id)
+    return jsonify(
+        **doc,
+        one_line=cost_tracking.one_line_total(doc),
+    )
+
+
+@api_bp.post("/clients/<client_id>/runs/<run_id>/estimate-cost")
+def estimate_run_cost(client_id: str, run_id: str):
+    """Dry-run cost estimate from the form (no model calls)."""
+    bad = reject_client(client_id)
+    if bad:
+        return bad
+    bad_run = reject_run_id(run_id)
+    if bad_run:
+        return bad_run
+    from backend import cost_tracking
+    from backend import editorial_input
+
+    body = request.get_json(silent=True) or {}
+    manifest = load_manifest(client_id, run_id) or {}
+    manual = manifest.get("manual_inputs") if isinstance(manifest.get("manual_inputs"), dict) else {}
+    wc = body.get("word_count")
+    if wc is None:
+        wc = editorial_input.word_count_from_manual(manual) or manifest.get("target_word_count") or 2000
+    lang = editorial_input.article_language_from_manual(manual) if manual else "en"
+    include_optional = bool(body.get("include_optional"))
+    estimate = cost_tracking.estimate_run_cost(
+        word_count=int(wc or 2000),
+        include_optional=include_optional,
+        language=lang,
+    )
+    estimate["cheaper_models"] = cost_tracking.cheaper_step_models_doc()
+    return jsonify(estimate)
 
 
 @api_bp.get("/clients/<client_id>/runs/<run_id>/logo")
@@ -583,6 +643,7 @@ def run_single_step(client_id: str, run_id: str, step_name: str):
         return bad_step
     body = request.get_json(silent=True) or {}
     previous_artifact = (body.get("previous_artifact") or "").strip()
+    force = bool(body.get("force"))
 
     manifest = load_manifest(client_id, run_id)
     pipeline_id = resolve_pipeline_id(manifest) if manifest else "article"
@@ -637,6 +698,7 @@ def run_single_step(client_id: str, run_id: str, step_name: str):
             "step_name": step_name,
             "previous_artifact": previous_artifact,
             "runner_fn": runner_fn,
+            "force": force,
         },
         name=f"pipeline-{client_id}-{run_id}-{step_name}",
         daemon=True,

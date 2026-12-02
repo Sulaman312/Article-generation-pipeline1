@@ -441,7 +441,12 @@ MAX_CTAS = 2
 _TAKEAWAY_HEADING = re.compile(
     r"^##\s+(key\s+takeaways?|à\s+retenir|points?\s+cl[ée]s?)", re.I
 )
-_FAQ_HEADING = re.compile(r"^##\s+(frequently asked|questions\s+fr[ée]quentes)", re.I)
+_FAQ_HEADING = re.compile(
+    r"^##\s+(frequently asked|questions\s+fr[ée]quentes)", re.I | re.M
+)
+_PROOF_LINE_RE = re.compile(
+    r"(?im)^(?:[-*]\s+|(?:\d+[.)]\s+))?(.{40,280}(?:\d|%|certif|case|conform|complian|roi|réduit|reduced|saved|clients?).{0,120})$"
+)
 
 
 def _line_offsets(lines: list[str]) -> list[int]:
@@ -466,26 +471,250 @@ def _first_content_h2_offset(article: str) -> int | None:
     return None
 
 
+def _faq_char_offset(article: str) -> int | None:
+    m = _FAQ_HEADING.search(article or "")
+    return m.start() if m else None
+
+
+def _insert_block_before_offset(article: str, offset: int | None, block: str) -> str:
+    """Insert a markdown block immediately before ``offset`` (or at end)."""
+    chunk = (block or "").strip("\n")
+    if not chunk:
+        return article
+    if offset is None or offset >= len(article or ""):
+        base = (article or "").rstrip()
+        return f"{base}\n\n{chunk}\n"
+    before = (article or "")[:offset].rstrip()
+    after = (article or "")[offset:].lstrip("\n")
+    return f"{before}\n\n{chunk}\n\n{after}"
+
+
+def _pick_proof_paragraph(
+    *,
+    client_id: str = "",
+    run_id: str = "",
+    lang: str = "en",
+) -> str | None:
+    """Best-effort sourced proof line from research pack / proof library only."""
+    from . import original_assets
+
+    blobs: list[str] = []
+    if client_id:
+        assets = original_assets.combined_assets_text(client_id=client_id)
+        if assets and not original_assets.is_empty_or_placeholder(assets):
+            blobs.append(assets)
+    if client_id and run_id:
+        try:
+            for name in (
+                "research_audit",
+                "research",
+                "source_research",
+                "case_study_research",
+            ):
+                try:
+                    blobs.append(artifacts.load_artifact(client_id, run_id, name))
+                except FileNotFoundError:
+                    continue
+        except Exception:
+            logger.exception("proof pack load failed")
+    text = "\n".join(b for b in blobs if (b or "").strip())
+    if not text.strip():
+        return None
+    # Prefer bullet / short factual lines with a number or compliance cue.
+    for m in _PROOF_LINE_RE.finditer(text):
+        line = re.sub(r"\s+", " ", (m.group(1) or "").strip()).strip(" -*")
+        if len(line) < 40:
+            continue
+        low = line.lower()
+        if any(
+            tok in low
+            for tok in (
+                "do not claim",
+                "placeholder",
+                "todo",
+                "tbd",
+                "never invent",
+                "approved original proof",
+            )
+        ):
+            continue
+        # Keep as a single prose sentence (no heading markers).
+        if line.startswith("#") or line.startswith("|"):
+            continue
+        return line
+    return None
+
+
+def _paragraph_before_looks_like_proof(article: str, cta_start: int) -> bool:
+    before = (article or "")[:cta_start].rstrip()
+    if not before:
+        return False
+    paras = [p.strip() for p in re.split(r"\n\s*\n", before) if p.strip()]
+    if not paras:
+        return False
+    last = paras[-1]
+    if last.startswith("#") or last.startswith("**"):
+        return False
+    return bool(
+        re.search(
+            r"(\d|%|certif|case study|conform|complian|roi|réduit|reduced|saved)",
+            last,
+            re.I,
+        )
+    )
+
+
+def ensure_proof_before_cta(
+    article: str,
+    *,
+    cta_href: str | None = None,
+    client_id: str = "",
+    run_id: str = "",
+    lang: str = "en",
+) -> str:
+    """Insert a sourced proof paragraph immediately before the (single) CTA."""
+    from . import cta_html
+
+    found = cta_html.find_markdown_ctas(article, cta_href=cta_href)
+    if len(found) != 1:
+        return article
+    c = found[0]
+    if _paragraph_before_looks_like_proof(article, c.start):
+        return article
+    proof = _pick_proof_paragraph(client_id=client_id, run_id=run_id, lang=lang)
+    if not proof:
+        return article
+    return article[: c.start].rstrip() + f"\n\n{proof}\n\n" + article[c.start :]
+
+
+def _cta_href_for_article(article: str, cta_href: str | None) -> str:
+    from . import cta_link
+
+    raw = (cta_href or "").strip() or "/contact"
+    campaign = cta_link.article_slug_from_markdown(article)
+    return cta_link.with_utm_params(raw, campaign=campaign)
+
+
+def _ensure_single_cta(
+    article: str,
+    *,
+    href: str,
+    lang: str,
+    cta_examples: list[str] | None,
+    client_id: str,
+    run_id: str,
+    fill_plan,
+) -> tuple[str, int]:
+    """Exactly one CTA immediately before the FAQ (or end of body if no FAQ)."""
+    from . import cta_html
+    from . import cta_policy
+
+    text = article
+    first_content = _first_content_h2_offset(text)
+    if first_content is not None:
+        early = [
+            (c.start, c.end)
+            for c in cta_html.find_markdown_ctas(text, cta_href=href)
+            if c.start < first_content
+        ]
+        if early:
+            logger.info("removed %s opening CTA block(s)", len(early))
+            text = _drop_spans(text, early)
+
+    faq_at = _faq_char_offset(text)
+    found = cta_html.find_markdown_ctas(text, cta_href=href)
+    # Valid candidates sit after the first content H2 and before the FAQ (if any).
+    valid = []
+    for c in found:
+        if first_content is not None and c.start < first_content:
+            continue
+        if faq_at is not None and c.start >= faq_at:
+            continue
+        valid.append(c)
+
+    kept_copy = None
+    sole_before_faq = False
+    if valid:
+        target = faq_at if faq_at is not None else len(text)
+        best = min(valid, key=lambda c: abs(c.end - target))
+        kept_copy = cta_policy.CtaCopy(
+            headline=best.headline, body=best.body, button=best.button
+        )
+        if len(found) == 1 and len(valid) == 1:
+            sole_before_faq = 0 <= (target - best.end) < 120
+
+    # Strip every CTA (opening / mid / after-FAQ / duplicates), then place one.
+    if found:
+        text = _drop_spans(text, [(c.start, c.end) for c in found])
+        faq_at = _faq_char_offset(text)
+
+    plan = fill_plan
+    if kept_copy is None:
+        if fill_plan is not None:
+            primary = cta_policy.primary_cta_copy(fill_plan)
+            plan = fill_plan
+        else:
+            primary, plan = cta_policy.resolve_primary_cta_copy(
+                client_id=client_id, run_id=run_id, lang=lang
+            )
+        for ex in cta_examples or []:
+            ex = (ex or "").strip()
+            if 1 <= len(ex.split()) <= 6 and "\u2014" not in ex and "\u2013" not in ex:
+                primary = cta_policy.CtaCopy(
+                    primary.headline, primary.body, ex.rstrip(".")
+                )
+                break
+        kept_copy = primary
+    elif plan is None:
+        plan = cta_policy.resolve_cta_fill_plan(
+            client_id=client_id, run_id=run_id, lang=lang
+        )
+
+    block = kept_copy.as_markdown(href)
+    remaining = cta_html.find_markdown_ctas(text, cta_href=href)
+    if remaining:
+        text = _drop_spans(text, [(c.start, c.end) for c in remaining])
+        faq_at = _faq_char_offset(text)
+
+    text = _insert_block_before_offset(text, faq_at, block)
+    text = ensure_proof_before_cta(
+        text,
+        cta_href=href,
+        client_id=client_id,
+        run_id=run_id,
+        lang=lang,
+    )
+    # 0 when a single valid CTA was already immediately before the FAQ.
+    inserted = 0 if sole_before_faq else 1
+    logger.info(
+        "single-CTA enforce done (had=%s valid=%s inserted=%s sources=%s)",
+        len(found),
+        len(valid),
+        inserted,
+        getattr(plan, "sources", None),
+    )
+    return text, inserted
+
+
 def ensure_min_ctas(
     article: str,
     *,
     cta_href: str | None,
     lang: str = "en",
     cta_examples: list[str] | None = None,
-    min_ctas: int = MAX_CTAS,
-    max_ctas: int = MAX_CTAS,
+    min_ctas: int | None = None,
+    max_ctas: int | None = None,
     client_id: str = "",
     run_id: str = "",
     fill_plan=None,
 ) -> tuple[str, int]:
-    """Exactly ``max_ctas`` CTAs, in the middle and at the end, never in the opening.
+    """Enforce CTA_COUNT blocks. Default 1 = end-of-body before FAQ.
 
-    - CTAs sitting before the first content section (opening block) are removed.
-    - Extra CTAs beyond ``max_ctas`` are removed (the last one and the one nearest
-      the middle are kept).
-    - Missing CTAs are added with **distinct** soft (middle) and direct (end) copy.
-    - Model-written CTAs that already use the workspace href (any equivalent form)
-      are kept — href detection is fixed rather than replacing them.
+    ``CTA_COUNT=1`` (default): exactly one CTA immediately before the FAQ
+    (or at the end of the body when there is no FAQ). Opening / mid / after-FAQ
+    CTAs are removed; if the model wrote several, the one nearest the FAQ is kept.
+
+    ``CTA_COUNT=2``: restore soft (mid) + direct (end) behaviour.
 
     Returns ``(article, number_inserted)``.
     """
@@ -494,7 +723,28 @@ def ensure_min_ctas(
 
     if not (article or "").strip():
         return article, 0
-    href = (cta_href or "").strip() or "/contact"
+
+    count = cta_policy.configured_cta_count()
+    if min_ctas is None:
+        min_ctas = count
+    if max_ctas is None:
+        max_ctas = count
+    min_ctas = max(1, min(int(min_ctas), MAX_CTAS))
+    max_ctas = max(min_ctas, min(int(max_ctas), MAX_CTAS))
+
+    href = _cta_href_for_article(article, cta_href)
+
+    if max_ctas == 1:
+        return _ensure_single_cta(
+            article,
+            href=href,
+            lang=lang,
+            cta_examples=cta_examples,
+            client_id=client_id,
+            run_id=run_id,
+            fill_plan=fill_plan,
+        )
+
     text = article
 
     # 1. Opening block: no CTA before the first content section.
@@ -539,13 +789,11 @@ def ensure_min_ctas(
         hi = offsets[slot] if slot < len(offsets) else len(text)
         return any(lo <= c.start < hi for c in existing)
 
-    # "In between": before a content H2 from the second one on, not FAQ / conclusion.
     middle = [
         i
         for i in content_h2[1:]
         if not _CTA_SKIP_HEADING.match(lines[i].strip()) and not occupied(i)
     ]
-    # "At the end": just before the FAQ, else the very end of the article.
     faq = next((i for i in h2_idx if _FAQ_HEADING.match(lines[i].strip())), None)
     end_slot = faq if faq is not None else len(lines)
     end_free = not occupied(end_slot)
@@ -560,7 +808,7 @@ def ensure_min_ctas(
     else:
         wants = ["end"]
 
-    chosen: list[tuple[int, str]] = []  # (line_slot, soft|direct)
+    chosen: list[tuple[int, str]] = []
     for want in wants:
         kind = "soft" if want == "middle" else "direct"
         if want == "middle" and middle:
@@ -588,7 +836,6 @@ def ensure_min_ctas(
             run_id=run_id,
             lang=lang,
         )
-    # Legacy: cta_examples may still tweak the soft button label.
     soft = plan.soft
     direct = plan.direct
     for ex in cta_examples or []:
@@ -912,9 +1159,10 @@ def enforce_final_output(
             "(missing file or unrecognised format): cluster links will not be added",
             client_id,
         )
-    # The model sometimes skips CTAs entirely; guarantee at least two.
+    # The model sometimes skips CTAs; enforce CTA_COUNT (default: one before FAQ).
     from .context_extractor import extract_for_step_7 as _ctx7
     from . import cta_policy
+    from . import cta_link
 
     cta_plan = cta_policy.resolve_cta_fill_plan(
         client_id=client_id,
@@ -1001,8 +1249,7 @@ def enforce_final_output(
 
     # After all LLM/markdown repairs: wrap markdown CTAs in the workspace HTML shell.
     body = faq_schema.extract_final_article_body(text) or text
-    # The repairs above may have added, moved or duplicated CTAs: exactly two,
-    # never in the opening, before the HTML shell is applied.
+    # Re-enforce CTA_COUNT after repairs (position + count) before HTML shell.
     body_policy, _ = ensure_min_ctas(
         body,
         cta_href=cta_href,
@@ -1012,8 +1259,10 @@ def enforce_final_output(
         run_id=run_id,
         fill_plan=cta_plan,
     )
+    # Prefer the UTM-tagged href for HTML wrap + quality notes.
+    tagged_href = _cta_href_for_article(body_policy, cta_href)
     wrapped = cta_html.apply_workspace_cta_html(
-        body_policy, client_id=client_id, cta_href=cta_href
+        body_policy, client_id=client_id, cta_href=tagged_href
     )
     # HTML wrap keeps model/fallback headline+body; it only shells the markdown.
     final_body = wrapped
@@ -1029,15 +1278,39 @@ def enforce_final_output(
                 len(cta_html.find_markdown_ctas(body_policy, cta_href=cta_href)),
             )
 
-    # Append CTA / lead_gen notes for human review.
+    # Append CTA / lead_gen / link-check notes for human review.
     notes: list[str] = []
     lead_note = cta_policy.lead_gen_fallback_note(cta_plan)
     if lead_note:
         notes.append(lead_note)
     for finding in cta_policy.check_cta_quality(
-        body_policy, cta_href=cta_href, client_id=client_id
+        body_policy, cta_href=tagged_href or cta_href, client_id=client_id
     ):
         notes.append(f"[{finding['code']}] {finding['message']}")
+    if getattr(config, "CTA_LINK_CHECK_ENABLED", True):
+        try:
+            from .context_extractor import extract_for_step_7 as _site_ctx
+
+            site_base = ""
+            try:
+                site_base = (_site_ctx(client_id).get("website") or "").strip()
+            except Exception:
+                site_base = ""
+            status = cta_link.check_cta_href_reachable(
+                tagged_href or cta_href or "",
+                site_base=site_base,
+            )
+            if not status.ok:
+                kind = "network" if status.network_error else "http"
+                notes.append(
+                    f"[cta_link_check] WARN ({kind}): CTA href unreachable — "
+                    f"{status.reason}"
+                )
+        except Exception:
+            logger.exception("CTA link check at final_output failed (non-blocking)")
+            notes.append(
+                "[cta_link_check] WARN: CTA link check could not run (network/error)"
+            )
     if notes:
         report = "\n".join(f"- {n}" for n in notes)
         if "## CTA quality report" not in text:

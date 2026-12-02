@@ -43,26 +43,109 @@ CLAUDE_MODEL = (os.getenv("CLAUDE_MODEL") or "claude-sonnet-4-6").strip()
 MAX_TOKENS = 4000
 TEMPERATURE = 0.7
 
+# --- Model pricing (USD per 1M tokens). Edit only here; cost_tracking reads this. ---
+# Keys are normalized model ids (no provider prefix). ``cached_input`` is the
+# Anthropic prompt-cache read rate when available.
+MODEL_PRICES_USD_PER_MTOK: dict[str, dict[str, float]] = {
+    "default": {"input": 3.0, "output": 15.0, "cached_input": 0.30},
+    "claude-sonnet-4-6": {"input": 3.0, "output": 15.0, "cached_input": 0.30},
+    "claude-sonnet-4-5": {"input": 3.0, "output": 15.0, "cached_input": 0.30},
+    "claude-sonnet-4": {"input": 3.0, "output": 15.0, "cached_input": 0.30},
+    "claude-haiku-4-5": {"input": 1.0, "output": 5.0, "cached_input": 0.10},
+    "claude-opus-4": {"input": 15.0, "output": 75.0, "cached_input": 1.50},
+    "sonar": {"input": 1.0, "output": 1.0, "cached_input": 1.0},
+    "sonar-pro": {"input": 3.0, "output": 15.0, "cached_input": 3.0},
+}
+
+# Optional per-step Claude model overrides (JSON object). Empty = use CLAUDE_MODEL.
+# Example: {"topic_card":"anthropic/claude-haiku-4.5","meta_seo":"anthropic/claude-haiku-4.5"}
+# Keep draft / fact_check on the strong default unless you intentionally A/B.
+def _parse_step_models() -> dict[str, str]:
+    import json as _json
+
+    raw = (os.getenv("STEP_MODELS") or "").strip()
+    if not raw:
+        return {}
+    try:
+        data = _json.loads(raw)
+    except _json.JSONDecodeError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        str(k).strip(): str(v).strip()
+        for k, v in data.items()
+        if str(k).strip() and str(v).strip()
+    }
+
+
+STEP_MODELS: dict[str, str] = _parse_step_models()
+
+# Cost / repair budgets. MAX_COST_PER_ARTICLE=0 (or unset) disables the USD cap.
+try:
+    MAX_COST_PER_ARTICLE = float(os.getenv("MAX_COST_PER_ARTICLE") or "0")
+except ValueError:
+    MAX_COST_PER_ARTICLE = 0.0
+try:
+    MAX_REPAIR_CALLS_PER_RUN = max(0, int(os.getenv("MAX_REPAIR_CALLS_PER_RUN") or "8"))
+except ValueError:
+    MAX_REPAIR_CALLS_PER_RUN = 8
+# Max LLM repair passes per gate code (deterministic fixes still run).
+try:
+    MAX_REPAIR_PASSES_PER_GATE = max(1, int(os.getenv("MAX_REPAIR_PASSES_PER_GATE") or "2"))
+except ValueError:
+    MAX_REPAIR_PASSES_PER_GATE = 2
+# Warn in cost.json when a step's prompt chars exceed this.
+try:
+    COST_INPUT_CHARS_WARN = max(10_000, int(os.getenv("COST_INPUT_CHARS_WARN") or "120000"))
+except ValueError:
+    COST_INPUT_CHARS_WARN = 120_000
+
+# Cross-run SERP/layout research reuse (0 = disabled).
+try:
+    REUSE_RESEARCH_DAYS = max(0, int(os.getenv("REUSE_RESEARCH_DAYS") or "7"))
+except ValueError:
+    REUSE_RESEARCH_DAYS = 7
+# On rerun, skip steps whose input hash matches the last successful write.
+SKIP_UNCHANGED_STEPS = (os.getenv("SKIP_UNCHANGED_STEPS") or "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
+
+# Optional model-heavy features (off by default).
+EDITOR_REVIEW_ENABLED = (os.getenv("EDITOR_REVIEW_ENABLED") or "0").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
+EXTRA_VERIFICATION_ENABLED = (
+    os.getenv("EXTRA_VERIFICATION_ENABLED") or "0"
+).strip().lower() not in ("0", "false", "no", "off")
+
 # Output ceilings per Claude step. These are caps, not targets — the model
 # still stops at EOS. Only draft (and supporting posts) need a long-form budget.
-# Brief / outline / audit / meta must not share the draft's 6–8K ceiling.
+# Brief / outline / audit / meta must not share the draft's ceiling.
+# Tuned down where real outputs leave large unused headroom vs prior 6–8K caps.
 STEP_MAX_TOKENS: dict[str, int] = {
-    "topic_card": 1800,
-    "research": 2800,
-    "research_audit": 2500,
-    "assignment_brief": 2800,
-    "outline": 2500,
-    "draft": 6000,
-    "fact_check": 6000,
-    "meta_seo": 1600,
-    "supporting_posts": 6000,
-    "research_delta": 2800,
-    "refresh_brief": 2500,
+    "topic_card": 1400,
+    "research": 2200,
+    "research_audit": 2000,
+    "assignment_brief": 2200,
+    "outline": 2000,
+    "draft": 4500,
+    "fact_check": 4500,
+    "meta_seo": 1200,
+    "supporting_posts": 4500,
+    "research_delta": 2200,
+    "refresh_brief": 2000,
 }
 # Targeted repairs return a section, FAQ block, or find/replace list — never the article.
-REPAIR_MAX_TOKENS = 1500
-SECTION_REPAIR_MAX_TOKENS = 2200
-FAQ_REPAIR_MAX_TOKENS = 1800
+REPAIR_MAX_TOKENS = 1200
+SECTION_REPAIR_MAX_TOKENS = 1800
+FAQ_REPAIR_MAX_TOKENS = 1500
 
 # Prompt caching (Anthropic via OpenRouter or direct). Phase 2: stable system +
 # shared-docs user block with cache_control; session_id pins OpenRouter routing.
@@ -197,6 +280,30 @@ DEFAULT_ARTICLE_INTENT = (
 LEAD_GEN_CHECK_ENABLED = _env_flag("LEAD_GEN_CHECK_ENABLED")
 # Identical / generic CTA findings: 0 = WARN only, 1 = blocking hard-gate failure.
 CTA_QUALITY_STRICT = _env_flag("CTA_QUALITY_STRICT", default="0")
+
+# How many CTA blocks the article must have. Default 1 = single end-of-body CTA
+# immediately before the FAQ. Set to 2 to restore soft (mid) + direct (end).
+def _cta_count() -> int:
+    try:
+        n = int(os.getenv("CTA_COUNT") or "1")
+    except ValueError:
+        n = 1
+    return 2 if n >= 2 else 1
+
+
+CTA_COUNT = _cta_count()
+# Append utm_source/medium/campaign on the CTA href (default on).
+CTA_UTM_ENABLED = _env_flag("CTA_UTM_ENABLED", default="1")
+# Best-effort HEAD/GET on the CTA landing URL (SSRF-safe).
+CTA_LINK_CHECK_ENABLED = _env_flag("CTA_LINK_CHECK_ENABLED", default="1")
+try:
+    CTA_LINK_CHECK_TIMEOUT = float(os.getenv("CTA_LINK_CHECK_TIMEOUT") or "6")
+except ValueError:
+    CTA_LINK_CHECK_TIMEOUT = 6.0
+CTA_LINK_CHECK_TIMEOUT = max(1.0, min(20.0, CTA_LINK_CHECK_TIMEOUT))
+# Content to CMS: block when the CTA href is unreachable (HTTP fail). Network
+# errors stay WARN. Override with CMS_ALLOW_BROKEN_CTA_HREF=1.
+CMS_ALLOW_BROKEN_CTA_HREF = _env_flag("CMS_ALLOW_BROKEN_CTA_HREF", default="0")
 
 # When an INTERNAL: Supporting/cluster marker has no resolvable URL, strip it to
 # anchor text in final_output (default on) and report "planned, not linked".

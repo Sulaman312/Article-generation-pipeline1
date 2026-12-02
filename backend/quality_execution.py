@@ -61,22 +61,70 @@ def preflight(client_id: str, run_id: str, manual: dict) -> list[dict]:
     return findings
 
 
-def execute_step(runner, client_id: str, run_id: str, step_name: str, previous: str = ""):
+def execute_step(
+    runner,
+    client_id: str,
+    run_id: str,
+    step_name: str,
+    previous: str = "",
+    *,
+    force: bool = False,
+):
+    from . import cost_tracking
+
     manifest = artifacts.read_run_manifest(client_id, run_id) or {}
     manual = manifest.get("manual_inputs") or {"Topic": manifest.get("topic", "")}
     lang = editorial_input.article_language_from_manual(manual)
     token = active_language.set(lang)
     glossary_token = active_glossary.set(french_language.load_glossary(client_id) if lang == "fr" else None)
     candidate_token = candidate_output.set("")
-    budget_token = repair_budget.set(2)
+    from . import config as _cfg
+
+    repair_cap = max(1, int(getattr(_cfg, "MAX_REPAIR_PASSES_PER_GATE", 2) or 2))
+    budget_token = repair_budget.set(repair_cap)
+    cost_tokens = cost_tracking.bind_run(client_id, run_id, step_name)
     try:
         job_control.raise_if_cancelled()
+        skip, reason = cost_tracking.should_skip_unchanged_step(
+            client_id,
+            run_id,
+            step_name,
+            previous_artifact=previous,
+            force=force,
+        )
+        if skip:
+            logger.info(
+                "skipping %s/%s/%s — %s",
+                client_id,
+                run_id,
+                step_name,
+                reason,
+            )
+            cost_tracking.mark_step_skipped(
+                client_id, run_id, step_name, reason=reason
+            )
+            try:
+                return artifacts.load_artifact(client_id, run_id, step_name)
+            except FileNotFoundError:
+                pass
         if lang == "fr" and step_name == "topic_card":
             preflight(client_id, run_id, manual)
         if step_name != "topic_card":
             save_diagnostic(client_id, run_id, step_name, {})
         try:
             output = runner(client_id, run_id, previous)
+        except cost_tracking.BudgetReachedError as exc:
+            save_diagnostic(
+                client_id,
+                run_id,
+                step_name,
+                {
+                    "kind": "budget",
+                    "message": str(exc),
+                    "skipped": list(getattr(exc, "skipped", []) or []),
+                },
+            )
+            raise
         except job_control.JobCancelled:
             raise
         except Exception as exc:
@@ -92,8 +140,13 @@ def execute_step(runner, client_id: str, run_id: str, step_name: str, previous: 
         # Clear a stale rejection only after a successful replacement.
         if step_name != "topic_card":
             save_diagnostic(client_id, run_id, step_name, {})
+        digest = cost_tracking.compute_step_input_hash(
+            client_id, run_id, step_name, previous_artifact=previous
+        )
+        cost_tracking.save_step_hash(client_id, run_id, step_name, digest)
         return output
     finally:
+        cost_tracking.reset_bind(cost_tokens)
         repair_budget.reset(budget_token)
         candidate_output.reset(candidate_token)
         active_glossary.reset(glossary_token)

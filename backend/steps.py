@@ -288,15 +288,22 @@ def max_tokens_for_step(step_name: str, *, word_count_target: int | None = None)
 
 
 def _draft_max_tokens(target: int | None) -> int:
-    default = 6000
+    """Cap draft output to the form word-count range — avoid 2× overshoot dumps."""
+    default = 4500
     try:
         default = int((getattr(config, "STEP_MAX_TOKENS", {}) or {}).get("draft", default))
     except (TypeError, ValueError):
-        default = 6000
+        default = 4500
     if not target:
         return default
-    # Long articles need a large output budget (~2 tokens/word + structure).
-    return min(8192, max(default, int(target * 2.2) + 1200))
+    # ~1.35 tokens/word for body + structure, capped to form high + small FAQ headroom.
+    try:
+        _low, high = editorial_input.word_count_bounds(int(target))
+    except Exception:
+        high = int(target) + 100
+    # Never open a ceiling that invites 2× the form range (e.g. 4.6k on a 2k target).
+    ceiling = int(high * 1.45) + 400
+    return max(1800, min(default, ceiling, 5500))
 
 
 def _trim_article_by_sections(
@@ -500,10 +507,40 @@ def run_step_1(client_id: str, run_id: str, previous_artifact: str = "") -> str:
     return output
 
 
+def _research_cache_seed(client_id: str, run_id: str, topic_card: str = "") -> dict[str, str]:
+    from . import research_cache
+
+    manifest = artifacts.read_run_manifest(client_id, run_id) or {}
+    manual = manifest.get("manual_inputs") if isinstance(manifest.get("manual_inputs"), dict) else {}
+    if not topic_card:
+        topic_card = _load_prior_artifact(client_id, run_id, "topic_card")
+    return research_cache.extract_cache_seed_from_topic(topic_card, manual)
+
+
 def run_serp_research(client_id: str, run_id: str, previous_artifact: str = "") -> str:
     """Step 2 — Perplexity Sonar (or manual placeholder when API key unset)."""
     step_name = "serp_research"
     from .integrations import perplexity as ppx
+    from . import research_cache
+
+    seed = _research_cache_seed(client_id, run_id, previous_artifact)
+    cached = research_cache.get_cached(
+        seed["keyword"], country=seed["country"], language=seed["language"]
+    )
+    if cached and cached.get("serp_research"):
+        logger.info(
+            "%s: reusing research cache for keyword=%r",
+            step_name,
+            seed["keyword"],
+        )
+        body = cached["serp_research"]
+        body = _enforce_french(
+            body, client_id=client_id, run_id=run_id, step_label=_step_label(step_name)
+        )
+        output = wrap_step_artifact(step_name, body)
+        artifacts.save_artifact(client_id, run_id, step_name, output)
+        logger.info("step complete %s (cache hit)", step_name)
+        return output
 
     if config.PERPLEXITY_API_KEY:
         try:
@@ -518,6 +555,17 @@ def run_serp_research(client_id: str, run_id: str, previous_artifact: str = "") 
     output = _enforce_french(output, client_id=client_id, run_id=run_id, step_label=_step_label(step_name))
     output = wrap_step_artifact(step_name, output)
     artifacts.save_artifact(client_id, run_id, step_name, output)
+    try:
+        from .step_markers import extract_step_body
+
+        research_cache.store_cached(
+            seed["keyword"],
+            country=seed["country"],
+            language=seed["language"],
+            artifacts_map={"serp_research": extract_step_body(step_name, output)},
+        )
+    except Exception:
+        logger.debug("serp research cache store failed", exc_info=True)
     logger.info("step complete %s", step_name)
     return output
 
@@ -526,6 +574,7 @@ def run_layout_research(client_id: str, run_id: str, previous_artifact: str = ""
     """Best-effort competitor layout measure after SERP. Never fails the run."""
     step_name = "layout_research"
     from . import layout_research as layout_mod
+    from . import research_cache
 
     run_dir = artifacts.get_run_dir(client_id, run_id)
     try:
@@ -541,6 +590,27 @@ def run_layout_research(client_id: str, run_id: str, previous_artifact: str = ""
             logger.info("step complete %s (disabled)", step_name)
             return output
 
+        seed = _research_cache_seed(client_id, run_id)
+        cached = research_cache.get_cached(
+            seed["keyword"], country=seed["country"], language=seed["language"]
+        )
+        if cached and cached.get("layout_research"):
+            body = cached["layout_research"]
+            if cached.get("layout_benchmark"):
+                try:
+                    import json as _json
+
+                    bench = _json.loads(cached["layout_benchmark"])
+                    layout_mod.write_layout_benchmark(run_dir, bench)
+                except Exception:
+                    layout_mod.write_layout_benchmark(
+                        run_dir, layout_mod.empty_benchmark(note="cache hit without bench")
+                    )
+            output = wrap_step_artifact(step_name, body)
+            artifacts.save_artifact(client_id, run_id, step_name, output)
+            logger.info("step complete %s (cache hit)", step_name)
+            return output
+
         serp = (previous_artifact or "").strip() or _load_prior_artifact(
             client_id, run_id, "serp_research"
         )
@@ -552,6 +622,20 @@ def run_layout_research(client_id: str, run_id: str, previous_artifact: str = ""
         layout_mod.write_layout_benchmark(run_dir, bench)
         output = wrap_step_artifact(step_name, body)
         artifacts.save_artifact(client_id, run_id, step_name, output)
+        try:
+            import json as _json
+
+            research_cache.store_cached(
+                seed["keyword"],
+                country=seed["country"],
+                language=seed["language"],
+                artifacts_map={
+                    "layout_research": body,
+                    "layout_benchmark": _json.dumps(bench, ensure_ascii=False, indent=2),
+                },
+            )
+        except Exception:
+            logger.debug("layout research cache store failed", exc_info=True)
         logger.info(
             "step complete %s (pages_measured=%s)",
             step_name,
@@ -1426,6 +1510,10 @@ def run_step_7(client_id: str, run_id: str, previous_artifact: str = "") -> str:
             report = {
                 "kind": "advisory",
                 "intent": intent,
+                "language": editorial_input.article_language_from_manual(
+                    manual if isinstance(manual, dict) else None
+                ),
+                "body_words": editorial_input.count_article_words(output),
                 "issues": [f.to_dict() for f in findings],
             }
             # Canonical advisory artifact name (also mirrored as .quality.json for the UI).

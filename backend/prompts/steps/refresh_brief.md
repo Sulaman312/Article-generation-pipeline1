@@ -34,7 +34,7 @@ Hard rules:
 2. **Do not** rewrite the whole article. Prefer the smallest possible set of edits (usually ≤ 12).
 3. Keep the H1 and ranking H2 wording unless an edit explicitly justifies changing that heading via `replace_paragraph` / `update_fact` on that exact heading line.
 4. Never invent facts, sources, statistics, or case studies. New claims need a source from the research delta / proof library.
-5. Preserve the exactly-two-CTA gate (one soft, one direct) — `fix_cta` may adjust wording, not add a third CTA.
+5. Preserve the exactly-one-CTA gate (end of body, before FAQ) — `fix_cta` may adjust wording, not add a second CTA.
 6. `target_text` for replace/update/fix must appear **exactly once** in the article. If you cannot quote uniquely, skip that edit.
 7. For `add_section` / `add_faq_question`, set `insert_after_heading` (or a unique `target_text` to insert after) and put the new markdown in `replacement`.
 

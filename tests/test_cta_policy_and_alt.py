@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 from backend import content_to_cms, cta_html, hard_gates, image_alt
 from backend import final_output_enforce as fo
 
 HREF = "/contact"
 
-CTA = "**Besoin d'aide ?**\n\nParlez à l'équipe de votre projet.\n\n[Parler à l'équipe](/contact)\n"
+CTA = "**Besoin d'aide concrète ?**\n\nObtenez une checklist courte pour votre prochain projet.\n\n[Obtenir la checklist](/contact)\n"
 
 ARTICLE = f"""# Idées de repas
 
@@ -46,16 +47,16 @@ def _cta_positions(article: str) -> list[int]:
 
 
 class CtaPolicyTests(unittest.TestCase):
-    def test_exactly_two_added_none_in_opening(self):
+    def test_exactly_one_added_before_faq(self):
         out, n = fo.ensure_min_ctas(ARTICLE, cta_href=HREF, lang="fr")
-        self.assertEqual(n, 2)
+        self.assertEqual(n, 1)
         pos = _cta_positions(out)
-        self.assertEqual(len(pos), 2)
-        self.assertGreater(min(pos), out.index("## Première section") + 40)
-        # One in between, one at the end (before the FAQ).
-        self.assertLess(pos[0], pos[1])
-        self.assertLess(pos[1], out.index("## Questions fréquentes"))
-        self.assertGreater(pos[1], out.index("## Deuxième section"))
+        self.assertEqual(len(pos), 1)
+        self.assertGreater(pos[0], out.index("## Première section"))
+        self.assertLess(pos[0], out.index("## Questions fréquentes"))
+        # Immediately before FAQ (no other H2 between CTA and FAQ).
+        between = out[pos[0] : out.index("## Questions fréquentes")]
+        self.assertNotRegex(between, r"(?m)^##\s+")
 
     def test_cta_in_opening_is_removed(self):
         art = ARTICLE.replace(
@@ -64,35 +65,100 @@ class CtaPolicyTests(unittest.TestCase):
         self.assertEqual(len(_cta_positions(art)), 1)
         out, _ = fo.ensure_min_ctas(art, cta_href=HREF, lang="fr")
         pos = _cta_positions(out)
-        self.assertEqual(len(pos), 2)
+        self.assertEqual(len(pos), 1)
         self.assertGreater(min(pos), out.index("## Première section"))
+        self.assertLess(pos[0], out.index("## Questions fréquentes"))
 
-    def test_never_more_than_two(self):
+    def test_never_more_than_one(self):
         art = ARTICLE
         for heading in ("Deuxième section", "Troisième section", "Questions fréquentes"):
             art = art.replace(f"## {heading}", f"{CTA}\n## {heading}", 1)
         self.assertEqual(len(_cta_positions(art)), 3)
-        out, n = fo.ensure_min_ctas(art, cta_href=HREF, lang="fr")
-        self.assertEqual(n, 0)
-        self.assertEqual(len(_cta_positions(out)), 2)
-        self.assertEqual(fo.count_cta_blocks(out, HREF), 2)
-        # The article text around them is intact.
+        out, _ = fo.ensure_min_ctas(art, cta_href=HREF, lang="fr")
+        self.assertEqual(len(_cta_positions(out)), 1)
+        self.assertEqual(fo.count_cta_blocks(out, HREF), 1)
+        self.assertLess(
+            _cta_positions(out)[0], out.index("## Questions fréquentes")
+        )
         for heading in ("Première section", "Deuxième section", "Troisième section"):
             self.assertIn(f"## {heading}", out)
 
-    def test_two_good_ctas_are_untouched(self):
-        art = ARTICLE.replace("## Troisième section", f"{CTA}\n## Troisième section", 1).replace(
+    def test_keeps_cta_nearest_faq_when_two_present(self):
+        near_faq = (
+            "**Prêt pour un plan repas ?**\n\n"
+            "Réservez un échange et repartez avec une prochaine étape claire.\n\n"
+            "[Réserver un appel](/contact)\n"
+        )
+        mid = CTA
+        art = ARTICLE.replace(
+            "## Deuxième section", f"{mid}\n## Deuxième section", 1
+        ).replace(
+            "## Questions fréquentes", f"{near_faq}\n## Questions fréquentes", 1
+        )
+        out, _ = fo.ensure_min_ctas(art, cta_href=HREF, lang="fr")
+        self.assertEqual(len(_cta_positions(out)), 1)
+        self.assertIn("Réserver un appel", out)
+        self.assertNotIn("Obtenir la checklist", out)
+
+    def test_mid_article_only_is_moved_before_faq(self):
+        art = ARTICLE.replace(
+            "## Deuxième section", f"{CTA}\n## Deuxième section", 1
+        )
+        out, _ = fo.ensure_min_ctas(art, cta_href=HREF, lang="fr")
+        pos = _cta_positions(out)
+        self.assertEqual(len(pos), 1)
+        self.assertLess(pos[0], out.index("## Questions fréquentes"))
+        self.assertGreater(pos[0], out.index("## Troisième section"))
+
+    def test_after_faq_cta_is_relocated(self):
+        art = ARTICLE.replace(
+            "## Conclusion", f"{CTA}\n## Conclusion", 1
+        )
+        out, _ = fo.ensure_min_ctas(art, cta_href=HREF, lang="fr")
+        pos = _cta_positions(out)
+        self.assertEqual(len(pos), 1)
+        self.assertLess(pos[0], out.index("## Questions fréquentes"))
+
+    def test_no_faq_places_cta_at_end(self):
+        art = ARTICLE.replace(
+            "## Questions fréquentes\n\n### Combien de temps ?\n\n"
+            "Trois jours au frais. Au delà, congelez.\n\n",
+            "",
+        )
+        out, n = fo.ensure_min_ctas(art, cta_href=HREF, lang="fr")
+        self.assertEqual(n, 1)
+        pos = _cta_positions(out)
+        self.assertEqual(len(pos), 1)
+        self.assertGreater(pos[0], out.index("## Troisième section"))
+
+    def test_one_good_cta_before_faq_is_stable(self):
+        art = ARTICLE.replace(
             "## Questions fréquentes", f"{CTA}\n## Questions fréquentes", 1
         )
         out, n = fo.ensure_min_ctas(art, cta_href=HREF, lang="fr")
         self.assertEqual(n, 0)
-        self.assertEqual(out, art)
+        self.assertEqual(len(_cta_positions(out)), 1)
+        self.assertIn("Obtenir la checklist", out)
 
     def test_idempotent(self):
         once, _ = fo.ensure_min_ctas(ARTICLE, cta_href=HREF, lang="fr")
         twice, n = fo.ensure_min_ctas(once, cta_href=HREF, lang="fr")
         self.assertEqual(n, 0)
-        self.assertEqual(once, twice)
+        self.assertEqual(len(_cta_positions(once)), 1)
+        self.assertEqual(len(_cta_positions(twice)), 1)
+
+    def test_cta_count_two_still_inserts_pair(self):
+        with mock.patch("backend.config.CTA_COUNT", 2), mock.patch(
+            "backend.cta_policy.configured_cta_count", return_value=2
+        ):
+            out, n = fo.ensure_min_ctas(
+                ARTICLE, cta_href=HREF, lang="fr", min_ctas=2, max_ctas=2
+            )
+        self.assertEqual(n, 2)
+        self.assertEqual(len(_cta_positions(out)), 2)
+        self.assertLess(
+            max(_cta_positions(out)), out.index("## Questions fréquentes")
+        )
 
 
 TEMPLATE = """    <div class="cta-card">
@@ -117,7 +183,7 @@ class CtaHtmlDoesNotBreakArticleTests(unittest.TestCase):
 
     def test_html_is_one_compact_block_between_blank_lines(self):
         out = self._article()
-        self.assertEqual(out.count('<div class="cta-card">'), 2)
+        self.assertEqual(out.count('<div class="cta-card">'), 1)
         self.assertEqual(out.count("<style>"), 1)
         for block in out.split("\n\n"):
             if "cta-card" in block and "<div" in block:
@@ -131,7 +197,7 @@ class CtaHtmlDoesNotBreakArticleTests(unittest.TestCase):
         self.assertNotIn("##", html)
         self.assertIn("<h2>Troisième section</h2>", html)
         self.assertIn("<h2>Questions fréquentes</h2>", html)
-        self.assertEqual(html.count('<div class="cta-card">'), 2)
+        self.assertEqual(html.count('<div class="cta-card">'), 1)
 
     def test_unbalanced_template_falls_back_to_markdown_cta(self):
         broken = '<div class="cta-card"><h3>{{headline}}</h3><a href="{{href}}">{{button}}</a>'

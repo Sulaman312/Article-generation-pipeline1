@@ -24,7 +24,7 @@ FORMAT DE SORTIE — suivez exactement :
 [Puces : affirmations douteuses. Marquez VERIFY — n'inventez jamais de remplacements.]
 
 ## (d) Faiblesses CTA / preuves
-[Puces. La règle des exactement 2 CTA s'applique toujours.]
+[Puces. La règle d'exactement 1 CTA avant la FAQ s'applique toujours.]
 
 ## Notes de priorité
 [3–7 puces : correctifs minimaux à fort levier. Garder H1 et H2 de ranking sauf justification claire.]

@@ -28,7 +28,7 @@ const WORKSPACE_ARTIFACT_SPECS = [
     placeholder:
       "## Voice\n- Tone:\n- Reading level:\n\n## Format (pipeline-enforced)\n" +
       "Sentence case headings, BLUF under every H2/H3, max 30 words per sentence, " +
-      "max 4 sentences per paragraph, no em dashes, 2–3 inline CTAs at H2 breaks.\n\n" +
+      "max 4 sentences per paragraph, no em dashes, exactly 1 CTA before the FAQ.\n\n" +
       "## Avoid\n- …\n\n## Preferred words\n- …\n",
   },
 ];
