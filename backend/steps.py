@@ -1365,7 +1365,7 @@ def run_step_5(client_id: str, run_id: str, previous_artifact: str = "") -> str:
     artifacts.save_artifact(client_id, run_id, step_name, output)
     from . import draft_preflight
     artifacts._write_json_atomic(artifacts.get_run_dir(client_id, run_id) / "draft_preflight.json",
-                                 {"findings": draft_preflight.check_draft(extract_step_body("draft", output) or output)})
+                                 {"findings": draft_preflight.check_draft(extract_step_body("draft", output) or output, lang=lang)})
     logger.info("step complete %s", step_name)
     # Supporting cluster drafts are generated as a sidecar (not a separate UI step).
     try:
@@ -1389,7 +1389,7 @@ def run_step_6(client_id: str, run_id: str, previous_artifact: str = "") -> str:
     lang = _run_language(client_id, run_id)
     draft_body = extract_step_body("draft", draft) or draft
     source_text, source_texts = fact_check_sources.source_pack(client_id, run_id, draft_body)
-    draft_findings = draft_preflight.check_draft(draft_body, source_texts)
+    draft_findings = draft_preflight.check_draft(draft_body, source_texts, lang=lang)
     artifacts._write_json_atomic(artifacts.get_run_dir(client_id, run_id) / "draft_preflight.json",
                                  {"findings": draft_findings})
     early_errors = [item["message"] for item in draft_findings if item["severity"] == "error"]

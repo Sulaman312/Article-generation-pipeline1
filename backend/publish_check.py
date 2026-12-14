@@ -35,13 +35,13 @@ class PublishReport:
 
     def message(self) -> str:
         if self.ok:
-            return "Pre-publish check passed." + (" Warnings: " + "; ".join(i.message() for _, i in self.issues) if self.issues else "")
+            return "Pre-publish check passed." + (" Warnings: " + "; ".join(i.message(self.language) for _, i in self.issues) if self.issues else "")
         lines = [
             "Publication bloquée : le contrôle avant publication a trouvé "
             f"{len(self.issues)} problème(s). Corrigez-les, puis relancez l'étape.",
         ]
         for where, issue in self.issues[:40]:
-            lines.append(f"- [{where}] {issue.message()}")
+            lines.append(f"- [{where}] {issue.message(self.language)}")
         if len(self.issues) > 40:
             lines.append(f"- … et {len(self.issues) - 40} autre(s) problème(s).")
         return "\n".join(lines)

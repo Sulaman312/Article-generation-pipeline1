@@ -9,10 +9,10 @@ _INITIAL_END = re.compile(r"\b(?:par|by)\s+(?:[A-ZÀ-ÖØ-Þ][\w’'-]+\s+){1,3}
 _NO_SUBJECT = re.compile(r"^(?:Publié|Publiée|Published)\b[^\n]+,\s*(?:a|ont|has|have)\s+", re.I)
 
 
-def check_draft(draft: str, source_texts: dict[str, str] | None = None) -> list[dict]:
+def check_draft(draft: str, source_texts: dict[str, str] | None = None, lang: str = "fr") -> list[dict]:
     findings = []
     for issue in french_language.scan_french(draft, spelling=False, english=False, banned=False):
-        findings.append({'code': issue.code, 'message': issue.message(), 'severity': 'error'})
+        findings.append({'code': issue.code, 'message': issue.message(lang), 'severity': 'error'})
     for p in paragraphs(draft):
         for index, (a, b) in enumerate(sentence_spans(p.text), 1):
             sentence = p.text[a:b]

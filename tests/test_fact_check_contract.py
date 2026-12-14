@@ -81,6 +81,15 @@ class ContractTests(unittest.TestCase):
         with self.assertRaises(fc.FactCheckError):
             fc.run_fact_check(lambda _: clean, DRAFT + '\n[...]\n', lang='fr', retries=0)
 
+    def test_template_variables_in_backticks_pass_fact_check_clean(self):
+        draft = DRAFT + '\nUse curly-brace placeholders: `{{1}}`, `{{2}}`, `{{3}}`.\n'
+        clean = json.dumps(dict(assessment='CLEAN', company_review='', issues=[]))
+        for lang in ('fr', 'en'):
+            with self.subTest(lang=lang):
+                validated, article = fc.run_fact_check(lambda _: clean, draft, lang=lang, retries=0)
+                self.assertEqual(validated['assessment'], 'CLEAN')
+                self.assertEqual(article, draft)
+
     def test_numeric_fix_requires_supplied_source_and_exact_quote(self):
         data, edits = fc.validate_report(report(action='corrected', fix='54 personnes au total'), DRAFT, lang='fr')
         self.assertEqual((data['issues'][0]['action'], data['issues'][0]['fix'], edits), ('flagged', '', []))
@@ -172,6 +181,19 @@ class DraftTests(unittest.TestCase):
         findings = draft_preflight.check_draft(draft, {SOURCE_URL:'A total of 27 participants.'})
         self.assertTrue({'dangling_initial', 'possible_missing_subject', 'numeric_source_mismatch'} <= {i['code'] for i in findings})
         self.assertTrue(all(i['severity'] == 'warning' for i in findings))
+
+    def test_preflight_accepts_whatsapp_template_variables(self):
+        draft = '# Title\n\nUse curly-brace placeholders: `{{1}}`, `{{2}}`, `{{3}}`.\n\nUse {{1}} for the customer name.\n'
+        for lang in ('fr', 'en'):
+            findings = draft_preflight.check_draft(draft, lang=lang)
+            self.assertFalse([i for i in findings if i['severity'] == 'error'], findings)
+
+    def test_preflight_named_placeholder_error_follows_language(self):
+        draft = '# Title\n\nBonjour {{effectif}} personnes.\n'
+        errors = [i for i in draft_preflight.check_draft(draft) if i['severity'] == 'error']
+        self.assertTrue(errors[0]['message'].startswith('Texte provisoire'))
+        errors = [i for i in draft_preflight.check_draft(draft, lang='en') if i['severity'] == 'error']
+        self.assertTrue(errors[0]['message'].startswith('Placeholder or default text'))
 
     def test_french_fact_check_input_keeps_draft_verbatim(self):
         from backend import prompts

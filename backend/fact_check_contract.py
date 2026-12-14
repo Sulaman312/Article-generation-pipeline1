@@ -225,7 +225,7 @@ def validate_report(report: dict, draft: str, *, lang: str, glossary=None,
             errors.append(f"{prefix}.fix: provide a fragment replacement, not a section or article")
         found = french_language.scan_french(
             fix, glossary=glossary, spelling=False, english=french_enabled, banned=french_enabled)
-        errors.extend(f"{prefix}.fix: {i.message()}" for i in french_language.blocking_issues(found))
+        errors.extend(f"{prefix}.fix: {i.message(lang)}" for i in french_language.blocking_issues(found))
         # Evidence is checked leniently (quotes, dashes, spacing, case, wrong url) and never
         # discards the report: an unverifiable quote is dropped and the issue is left for a human.
         evidence = issue['evidence_quote']
@@ -307,7 +307,7 @@ def run_fact_check(generate, draft: str, *, lang: str, glossary=None,
                                                 banned=(lang == 'fr' and config.FRENCH_QA_ENABLED))
             errors = french_language.blocking_issues(found)
             if errors:
-                raise FactCheckError([f"Article: {i.message()}" for i in errors], raw)
+                raise FactCheckError([f"Article: {i.message(lang)}" for i in errors], raw)
             return validated, patched
         except FactCheckError as exc:
             logger.warning("fact_check validation attempt %s: %s", attempt + 1, exc)

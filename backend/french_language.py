@@ -250,9 +250,13 @@ class FrenchIssue:
     count: int = 1
     severity: str = "error"
 
-    def message(self) -> str:
+    def message(self, lang: str = "fr") -> str:
         where = f' (ex. : « {self.context} »)' if self.context else ""
         n = f" ×{self.count}" if self.count > 1 else ""
+        if lang != "fr" and self.code == "fr_placeholder":
+            term = "unreplaced {{…}} variable" if self.term == "variable {{…}} non remplacée" else self.term
+            where_en = f' (e.g. "{self.context}")' if self.context else ""
+            return f"Placeholder or default text: {term}{n}. Write real content.{where_en}"
         if self.code == "fr_english_word":
             tip = f" Remplacez-le par un mot français{': « ' + self.suggestion + ' »' if self.suggestion else ''}."
             return f"Mot anglais « {self.term} »{n}.{tip}{where}"
@@ -909,12 +913,30 @@ def _scan_brand_terms(text: str, glossary: Glossary) -> list[FrenchIssue]:
     return issues
 
 
+_TEMPLATE_VAR_LABEL = "variable {{…}} non remplacée"
+_POSITIONAL_VAR = re.compile(r"\{\{\s*\d+\s*\}\}")
+_CODE_SPAN = re.compile(r"```[\s\S]*?```|~~~[\s\S]*?~~~|`+[^`\n]*`+")
+
+
+def _placeholder_matches(label: str, pattern: re.Pattern[str], source: str) -> list[re.Match[str]]:
+    matches = list(pattern.finditer(source or ""))
+    if label != _TEMPLATE_VAR_LABEL or not matches:
+        return matches
+    # {{1}} is Meta/WhatsApp template syntax; {{…}} inside code is documentation.
+    code = [(c.start(), c.end()) for c in _CODE_SPAN.finditer(source)]
+    return [
+        m for m in matches
+        if not _POSITIONAL_VAR.fullmatch(m.group(0)) and not _span_hit(m.start(), code)
+    ]
+
+
 def _scan_placeholders(raw_text: str, text: str) -> list[FrenchIssue]:
     issues: list[FrenchIssue] = []
     seen: set[str] = set()
     for label, pattern in _PLACEHOLDER_PATTERNS:
         for source in (raw_text, text):
-            m = pattern.search(source or "")
+            found = _placeholder_matches(label, pattern, source)
+            m = found[0] if found else None
             if m and label not in seen:
                 seen.add(label)
                 issues.append(
@@ -923,7 +945,7 @@ def _scan_placeholders(raw_text: str, text: str) -> list[FrenchIssue]:
                         label,
                         "",
                         _context(source, m.start(), m.end()),
-                        len(pattern.findall(source)),
+                        len(found),
                     )
                 )
                 break

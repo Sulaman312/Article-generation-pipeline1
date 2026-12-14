@@ -74,6 +74,48 @@ class ScanFrenchTests(unittest.TestCase):
                 any(i.code == "fr_placeholder" for i in found), msg=(filler, found)
             )
 
+    def _placeholder_issues(self, text):
+        found = french_language.scan_french(
+            text, spelling=False, english=False, banned=False
+        )
+        return [i for i in found if i.code == "fr_placeholder"]
+
+    def test_positional_template_variables_in_backticks_are_not_placeholders(self):
+        self.assertEqual(self._placeholder_issues("`{{1}}`, `{{2}}` and `{{3}}`"), [])
+
+    def test_positional_template_variable_in_prose_is_not_a_placeholder(self):
+        for text in ("Use {{1}} for the customer name.", "Use {{ 2 }} and {{12}} here."):
+            self.assertEqual(self._placeholder_issues(text), [], msg=text)
+
+    def test_named_variable_in_code_is_not_a_placeholder(self):
+        self.assertEqual(self._placeholder_issues("```\nHello {{name}}\n```"), [])
+        self.assertEqual(self._placeholder_issues("~~~\nHello {{name}}\n~~~"), [])
+        self.assertEqual(self._placeholder_issues("Écrivez `{{name}}` ici."), [])
+
+    def test_named_variable_in_prose_is_still_a_placeholder(self):
+        found = self._placeholder_issues("Bonjour {{effectif}} personnes.")
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].count, 1)
+
+    def test_only_unprotected_template_variables_are_counted(self):
+        found = self._placeholder_issues(
+            "Use `{{1}}` and {{2}} then {{effectif}}. Code: `{{client_name}}`."
+        )
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].count, 1)
+        self.assertIn("{{effectif}}", found[0].context)
+
+    def test_placeholder_message_language(self):
+        issue = self._placeholder_issues("Bonjour {{effectif}} personnes.")[0]
+        self.assertTrue(issue.message().startswith("Texte provisoire ou par défaut"))
+        self.assertEqual(issue.message(), issue.message(lang="fr"))
+        en = issue.message(lang="en")
+        self.assertTrue(
+            en.startswith("Placeholder or default text: unreplaced {{…}} variable."), en
+        )
+        self.assertIn("Write real content.", en)
+        self.assertNotIn("Réécrivez", en)
+
     def test_english_date_abbreviation(self):
         found = french_language.scan_french("Publié le 12 Sep. 2026.", spelling=False)
         self.assertTrue(any(i.code == "fr_english_word" for i in found), msg=found)

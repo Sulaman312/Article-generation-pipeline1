@@ -144,6 +144,8 @@ WRITING STANDARDS — non-negotiable:
    - Use numbered lists for sequential steps and bullets for non-sequential items in the body.
    - Bold only for terms or actions that genuinely need emphasis — maximum 2–3 per section.
      Do not bold entire sentences.
+   - When the article must show literal template or code syntax (for example WhatsApp template
+     variables such as `{{1}}`), wrap it in inline backticks.
 
 4. EARN EVERY SECTION
    - Each section must give the reader something concrete and specific
